@@ -1,15 +1,26 @@
 name: Release
 
-# Push a tag like v0.2.0 to build standalone executables for Windows, Linux
-# and macOS and publish them as a GitHub Release.
-#   git tag v0.2.0 && git push origin v0.2.0
+# Builds standalone executables for Windows, Linux and macOS and publishes
+# them as a GitHub Release. Two ways to release:
+#   1. Push a tag:   git tag v0.2.0 && git push origin v0.2.0
+#   2. Actions tab -> Release -> Run workflow, and enter the version (v0.2.0).
+#      The tag is created for you. Leave the version empty to only build.
 on:
   push:
     tags: ["v*"]
   workflow_dispatch:
+    inputs:
+      version:
+        description: "Version to publish, e.g. v0.2.0 (empty = build only, no release)"
+        required: false
+        default: ""
 
 permissions:
   contents: read
+
+env:
+  # The release tag: the pushed tag, or the version typed in the manual run.
+  RELEASE_TAG: ${{ inputs.version || (startsWith(github.ref, 'refs/tags/v') && github.ref_name) || '' }}
 
 jobs:
   build:
@@ -34,11 +45,15 @@ jobs:
         with:
           python-version: "3.13"
       - name: Check tag matches package version
-        if: startsWith(github.ref, 'refs/tags/v')
+        if: env.RELEASE_TAG != ''
         run: |
+          if ! [[ "$RELEASE_TAG" =~ ^v[0-9]+\.[0-9]+\.[0-9]+$ ]]; then
+            echo "::error::Version must look like v1.2.3, got '$RELEASE_TAG'"
+            exit 1
+          fi
           version=$(python -c "import re; print(re.search(r'\"(.+)\"', open('screenlink/__init__.py').read())[1])")
-          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
-            echo "::error::Tag $GITHUB_REF_NAME does not match screenlink/__init__.py version $version"
+          if [ "v$version" != "$RELEASE_TAG" ]; then
+            echo "::error::Version $RELEASE_TAG does not match screenlink/__init__.py version $version"
             exit 1
           fi
       - name: Install
@@ -61,7 +76,7 @@ jobs:
   publish:
     name: Publish GitHub Release
     needs: build
-    if: startsWith(github.ref, 'refs/tags/v')
+    if: needs.build.result == 'success' && (startsWith(github.ref, 'refs/tags/v') || inputs.version != '')
     runs-on: ubuntu-latest
     permissions:
       contents: write
@@ -74,7 +89,9 @@ jobs:
         env:
           GH_TOKEN: ${{ github.token }}
         run: |
-          gh release create "$GITHUB_REF_NAME" assets/* \
+          # --target creates the tag on this commit if it doesn't exist yet
+          gh release create "$RELEASE_TAG" assets/* \
             --repo "$GITHUB_REPOSITORY" \
-            --title "ScreenLink $GITHUB_REF_NAME" \
+            --target "$GITHUB_SHA" \
+            --title "ScreenLink $RELEASE_TAG" \
             --generate-notes
