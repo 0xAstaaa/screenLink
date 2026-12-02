@@ -77,6 +77,14 @@
           <option value="960">Up to 960 wide</option>
         </select>
       </label>
+      <label>Video
+        <select id="codec">
+          <option value="auto">Auto: H.264 when possible</option>
+          <option value="h264">H.264: smooth, low bandwidth</option>
+          <option value="jpeg">JPEG tiles: works everywhere</option>
+        </select>
+      </label>
+      <p id="codec-hint" class="muted small" hidden></p>
       <div class="zoom-row">
         <span>Zoom</span>
         <button id="zoom-out" type="button" class="secondary tiny" aria-label="Zoom out">−</button>

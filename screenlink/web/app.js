@@ -14,7 +14,7 @@ const els = {
   zoomOutLabel: $("zoom-out-label"),
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
-  showStats: $("show-stats"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
 };
 const ctx = els.canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -37,10 +37,12 @@ const codecSupport = (async () => {
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto" };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }
-function streamSettings() { return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth }; }
+function streamSettings() {
+  return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth, codec: prefs.codec };
+}
 
 const state = {
   ws: null, pin: null, monitor: null, inputAllowed: false, wantConnected: false, everConnected: false,
@@ -547,6 +549,7 @@ function syncPanel() {
   els.maxWidth.value = String(prefs.maxWidth);
   els.showStats.checked = prefs.showStats;
   els.autoFs.checked = prefs.autoFullscreen;
+  els.codec.value = prefs.codec;
 }
 
 function settingsChanged() {
@@ -569,10 +572,21 @@ for (const [el, key] of [[els.quality, "quality"], [els.fps, "fps"], [els.maxWid
   });
   if (el.type === "range") el.addEventListener("change", settingsChanged);
 }
+els.codec.addEventListener("change", () => { prefs.codec = els.codec.value; settingsChanged(); updateCodecHint(); });
 els.showStats.addEventListener("change", () => { prefs.showStats = els.showStats.checked; settingsChanged(); });
 els.autoFs.addEventListener("change", () => { prefs.autoFullscreen = els.autoFs.checked; savePrefs(); });
 
-function updateCodecHint() { /* filled in by the settings panel */ }
+async function updateCodecHint() {
+  const canDecode = (await codecSupport).includes("h264");
+  let hint = "";
+  if (state.codec === "h264") hint = `Using H.264 (${state.encoder}).`;
+  else if (prefs.codec === "jpeg") hint = "";
+  else if (!window.isSecureContext) hint = "H.264 needs a secure page: start the host with --https.";
+  else if (!canDecode) hint = "This browser can't decode H.264, so JPEG tiles are used.";
+  else if (!state.h264Available) hint = "The host can't encode H.264 (install PyAV there), so JPEG tiles are used.";
+  els.codecHint.textContent = hint;
+  els.codecHint.hidden = !hint;
+}
 
 function closePanel() { els.panel.hidden = true; els.settingsBtn.setAttribute("aria-expanded", "false"); }
 els.settingsBtn.addEventListener("click", () => {
