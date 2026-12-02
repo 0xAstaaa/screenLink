@@ -4,18 +4,25 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
 <meta name="theme-color" content="#000000">
+<meta name="mobile-web-app-capable" content="yes">
+<meta name="apple-mobile-web-app-capable" content="yes">
 <title>ScreenLink</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
+<link rel="apple-touch-icon" href="/static/logo.svg">
+<link rel="manifest" href="/static/manifest.webmanifest">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body>
   <main id="login" class="card-wrap">
-    <form id="login-form" class="card" autocomplete="off">
-      <h1>ScreenLink</h1>
-      <p class="muted">Enter the PIN shown on the main laptop to use this device as its screen.</p>
+    <div class="bg-glow" aria-hidden="true"></div>
+    <form id="login-form" class="card login-card" autocomplete="off">
+      <div class="brand"><img src="/static/logo.svg" alt="" width="44" height="44"><h1>ScreenLink</h1></div>
+      <p class="muted">Turn this device into an extra screen. Enter the PIN shown on the main laptop.</p>
       <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="PIN" required>
       <label class="check"><input id="auto-fs" type="checkbox" checked> Go full screen after connecting</label>
-      <button type="submit">Connect</button>
+      <button type="submit" id="connect-btn">Connect</button>
       <p id="login-error" class="error" role="alert"></p>
+      <p class="muted small">Tip: scanning the QR code on the main laptop logs in automatically.</p>
     </form>
   </main>
 
@@ -25,12 +32,21 @@
       <div id="cursor" hidden></div>
     </div>
 
+    <div id="waiting" class="overlay-center" hidden>
+      <div class="spinner" aria-hidden="true"></div>
+      <p>Waiting for the picture…</p>
+    </div>
+    <div id="identify" class="overlay-center" hidden aria-live="polite">
+      <div class="identify-num" id="identify-num">1</div>
+      <p id="identify-text">Monitor 1</p>
+    </div>
     <div id="banner" hidden>Connection lost, reconnecting…</div>
     <button id="fs-prompt" type="button" hidden>Tap to go full screen</button>
+    <button id="zoom-reset" type="button" class="secondary" hidden title="Reset zoom">⤢ <span id="zoom-label">100%</span></button>
 
     <div id="toolbar">
-      <span id="status" class="pill">Connecting…</span>
-      <label>Monitor <select id="monitor-select"></select></label>
+      <span id="status" class="pill"><span id="signal" class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="status-text">Connecting…</span></span>
+      <label><span class="wide-only">Monitor</span> <select id="monitor-select" aria-label="Monitor"></select></label>
       <span id="stats" class="muted"></span>
       <button id="settings-btn" type="button" class="secondary" aria-expanded="false" aria-controls="panel">Settings</button>
       <button id="fullscreen-btn" type="button">Full screen</button>
@@ -61,13 +77,28 @@
           <option value="960">Up to 960 wide</option>
         </select>
       </label>
+      <div class="zoom-row">
+        <span>Zoom</span>
+        <button id="zoom-out" type="button" class="secondary tiny" aria-label="Zoom out">−</button>
+        <output id="zoom-out-label">100%</output>
+        <button id="zoom-in" type="button" class="secondary tiny" aria-label="Zoom in">+</button>
+      </div>
       <label class="check"><input id="show-stats" type="checkbox"> Show speed and latency</label>
       <div id="type-box" hidden>
         <label for="type-text">Type text on the main laptop</label>
         <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
         <button id="type-send" type="button">Send text</button>
       </div>
-      <p class="muted small">Quality drops automatically on a slow network, and the picture sharpens again when the screen is still.</p>
+      <details class="tips">
+        <summary>Gestures and shortcuts</summary>
+        <ul>
+          <li><b>Pinch</b> with two fingers to zoom, drag to move around while zoomed.</li>
+          <li><b>Ctrl + scroll</b> (⌘ + scroll on Mac) to zoom with a mouse.</li>
+          <li><b>Tap</b> to click, <b>long-press</b> to right-click (when control is on).</li>
+          <li><b>F</b> toggles full screen (when control is off).</li>
+          <li>Quality drops automatically on a slow network, and the picture sharpens when the screen is still.</li>
+        </ul>
+      </details>
     </aside>
   </section>
 

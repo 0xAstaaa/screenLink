@@ -1,13 +1,17 @@
 "use strict";
-// ScreenLink receiver: draws the host's screen (only the regions that changed)
-// and optionally sends mouse/keyboard input back.
+// ScreenLink receiver: draws the host's screen (only the regions that changed),
+// supports zoom/pan and touch gestures, and optionally sends input back.
 
 const $ = (id) => document.getElementById(id);
 const els = {
   login: $("login"), form: $("login-form"), pin: $("pin"), loginError: $("login-error"), autoFs: $("auto-fs"),
-  viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
-  status: $("status"), stats: $("stats"), monitorSelect: $("monitor-select"),
-  fullscreen: $("fullscreen-btn"), disconnect: $("disconnect-btn"), banner: $("banner"), fsPrompt: $("fs-prompt"),
+  connectBtn: $("connect-btn"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
+  status: $("status"), statusText: $("status-text"), signal: $("signal"), stats: $("stats"),
+  monitorSelect: $("monitor-select"), fullscreen: $("fullscreen-btn"), disconnect: $("disconnect-btn"),
+  banner: $("banner"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
+  identify: $("identify"), identifyNum: $("identify-num"), identifyText: $("identify-text"),
+  zoomReset: $("zoom-reset"), zoomLabel: $("zoom-label"), zoomIn: $("zoom-in"), zoomOut: $("zoom-out"),
+  zoomOutLabel: $("zoom-out-label"),
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
@@ -19,6 +23,7 @@ const PRESETS = {
   balanced: { fps: 60, quality: 75, maxWidth: 1920 },
   sharp: { fps: 30, quality: 90, maxWidth: 0 },
 };
+const MAX_ZOOM = 6;
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
@@ -29,9 +34,10 @@ function streamSettings() { return { fps: prefs.fps, quality: prefs.quality, max
 
 const state = {
   ws: null, pin: null, monitor: null, inputAllowed: false, wantConnected: false, everConnected: false,
-  retryDelay: 400, updates: 0, bytes: 0, rtt: null, quality: null,
+  retryDelay: 400, updates: 0, bytes: 0, rtt: null, quality: null, gotPicture: false,
   cursor: { visible: false, x: 0, y: 0 }, cursorDirty: false, lastLocalMove: -1e9, pointerInside: false,
   wakeLock: null, drawChain: Promise.resolve(), fromLink: false,
+  view: { s: 1, tx: 0, ty: 0 },
 };
 
 function deviceName() {
@@ -74,7 +80,8 @@ function connect() {
     else if (msg.type === "cursor") { state.cursor = msg; state.cursorDirty = true; }
     else if (msg.type === "pong") state.rtt = state.rtt == null ? performance.now() - msg.t
       : state.rtt * 0.7 + (performance.now() - msg.t) * 0.3;
-    else if (msg.type === "monitor") setMonitor(msg.monitor.index);
+    else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
+    else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "error") onAuthError(msg.message);
   };
 
@@ -95,6 +102,7 @@ function onHello(msg) {
   state.retryDelay = 400;
   state.everConnected = true;
   state.inputAllowed = msg.input;
+  state.rtt = null;
   els.viewer.classList.toggle("input", msg.input);
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
@@ -102,6 +110,7 @@ function onHello(msg) {
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
   showViewer();
+  els.waiting.hidden = state.gotPicture;
   setStatus(msg.input ? "Connected · control on" : "Connected", "ok");
   requestWakeLock();
   if (state.fromLink && prefs.autoFullscreen && !document.fullscreenElement) els.fsPrompt.hidden = false;
@@ -123,7 +132,9 @@ function start(pin) {
   state.pin = pin;
   state.wantConnected = true;
   state.everConnected = false;
+  state.gotPicture = false;
   els.loginError.textContent = "";
+  els.connectBtn.classList.add("busy");
   connect();
 }
 
@@ -166,18 +177,73 @@ async function drawUpdate(buf) {
   state.updates += 1;
   state.bytes += buf.byteLength;
   state.quality = quality;
+  if (!state.gotPicture) {
+    state.gotPicture = true;
+    els.waiting.hidden = true;
+    els.canvas.classList.add("appear");
+  }
+}
+
+function cssSize() {
+  const { width, height } = els.canvas;
+  const scale = Math.min(innerWidth / width, innerHeight / height);
+  return { w: Math.floor(width * scale), h: Math.floor(height * scale) };
 }
 
 function fitCanvas() {
-  const { width, height } = els.canvas;
-  if (!width || !height) return;
-  const scale = Math.min(innerWidth / width, innerHeight / height);
-  els.canvas.style.width = `${Math.floor(width * scale)}px`;
-  els.canvas.style.height = `${Math.floor(height * scale)}px`;
+  if (!els.canvas.width || !els.canvas.height) return;
+  const { w, h } = cssSize();
+  els.canvas.style.width = `${w}px`;
+  els.canvas.style.height = `${h}px`;
+  applyView();
+}
+
+// ------------------------------------------------------------------ zoom & pan
+function clampAxis(t, size, view, s) {
+  const base = (view - size) / 2;          // where the unzoomed canvas sits
+  const scaled = size * s;
+  if (scaled <= view) return (view - scaled) / 2 - base;
+  return Math.min(-base, Math.max(view - scaled - base, t));
+}
+
+function applyView() {
+  const v = state.view;
+  if (els.canvas.width) {
+    const { w, h } = cssSize();
+    v.tx = clampAxis(v.tx, w, innerWidth, v.s);
+    v.ty = clampAxis(v.ty, h, innerHeight, v.s);
+  }
+  els.canvas.style.transform = v.s === 1 && !v.tx && !v.ty ? "" : `translate(${v.tx}px, ${v.ty}px) scale(${v.s})`;
+  const label = `${Math.round(v.s * 100)}%`;
+  els.zoomLabel.textContent = label;
+  els.zoomOutLabel.textContent = label;
+  els.zoomReset.hidden = v.s <= 1.001;
   state.cursorDirty = true;
 }
 
-// Cursor overlay is moved every animation frame (GPU transform), independent of screen updates.
+// Zoom to `s`, keeping the screen point under (cx, cy) in place.
+function zoomAt(s, cx, cy) {
+  const v = state.view;
+  s = Math.min(MAX_ZOOM, Math.max(1, s));
+  const r = els.canvas.getBoundingClientRect();
+  const lx = (cx - r.left) / v.s;
+  const ly = (cy - r.top) / v.s;
+  const { w, h } = cssSize();
+  const bx = (innerWidth - w) / 2;
+  const by = (innerHeight - h) / 2;
+  v.tx = cx - bx - s * lx;
+  v.ty = cy - by - s * ly;
+  v.s = s;
+  applyView();
+}
+
+function resetZoom() { state.view = { s: 1, tx: 0, ty: 0 }; applyView(); }
+els.zoomReset.addEventListener("click", resetZoom);
+els.zoomIn.addEventListener("click", () => zoomAt(state.view.s * 1.25, innerWidth / 2, innerHeight / 2));
+els.zoomOut.addEventListener("click", () => zoomAt(state.view.s / 1.25, innerWidth / 2, innerHeight / 2));
+
+// ------------------------------------------------------------------ cursor overlay
+// Moved every animation frame (GPU transform), independent of screen updates.
 function cursorFrame() {
   const localActive = state.inputAllowed && state.pointerInside && performance.now() - state.lastLocalMove < 600;
   const c = state.cursor;
@@ -192,15 +258,30 @@ function cursorFrame() {
 }
 requestAnimationFrame(cursorFrame);
 
+// ------------------------------------------------------------------ stats & signal
+function signalLevel(fps) {
+  if (!state.ws) return 0;
+  const rtt = state.rtt ?? 0;
+  let level = rtt < 30 ? 4 : rtt < 80 ? 3 : rtt < 200 ? 2 : 1;
+  if (state.quality && state.quality < prefs.quality - 15) level -= 1; // adaptive quality kicked in
+  if (fps > 0 && fps < prefs.fps * 0.4 && state.quality && state.quality < prefs.quality) level -= 1;
+  return Math.max(1, level);
+}
+
 setInterval(() => {
   if (els.viewer.hidden) return;
-  if (!prefs.showStats || !state.ws) { els.stats.textContent = ""; return; }
-  const kbps = Math.round((state.bytes * 8) / 1000);
-  const parts = [state.updates === 0 ? "idle" : `${state.updates} fps`,
-    kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mb/s` : `${kbps} kb/s`];
-  if (state.rtt != null) parts.push(`${Math.round(state.rtt)} ms`);
-  if (state.quality) parts.push(`q${state.quality}`);
-  els.stats.textContent = parts.join(" · ");
+  const fps = state.updates;
+  const level = signalLevel(fps);
+  els.signal.dataset.level = String(level);
+  els.signal.title = ["Offline", "Weak connection", "Fair connection", "Good connection", "Excellent connection"][level];
+  if (!prefs.showStats || !state.ws) { els.stats.textContent = ""; }
+  else {
+    const kbps = Math.round((state.bytes * 8) / 1000);
+    const parts = [fps === 0 ? "idle" : `${fps} fps`, kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mb/s` : `${kbps} kb/s`];
+    if (state.rtt != null) parts.push(`${Math.round(state.rtt)} ms`);
+    if (state.quality) parts.push(`q${state.quality}`);
+    els.stats.textContent = parts.join(" · ");
+  }
   state.updates = 0;
   state.bytes = 0;
 }, 1000);
@@ -208,38 +289,128 @@ setInterval(() => {
 // ------------------------------------------------------------------ input
 function sendInput(obj) { if (state.inputAllowed) send({ type: "input", ...obj }); }
 
-function norm(e) {
+function norm(x, y) {
   const r = els.canvas.getBoundingClientRect();
-  return { x: (e.clientX - r.left) / r.width, y: (e.clientY - r.top) / r.height };
+  return { x: (x - r.left) / r.width, y: (y - r.top) / r.height };
 }
 
+function click(x, y, button) {
+  const p = norm(x, y);
+  sendInput({ kind: "move", ...p });
+  sendInput({ kind: "down", button, ...p });
+  sendInput({ kind: "up", button, ...p });
+}
+
+// Mouse and pen: direct control.
 let pendingMove = null;
 els.canvas.addEventListener("pointermove", (e) => {
+  if (e.pointerType === "touch") return;
   state.pointerInside = true;
   if (!state.inputAllowed) return;
   state.lastLocalMove = performance.now();
   const first = pendingMove === null;
-  pendingMove = norm(e);
+  pendingMove = norm(e.clientX, e.clientY);
   if (first) requestAnimationFrame(() => { sendInput({ kind: "move", ...pendingMove }); pendingMove = null; });
 });
 els.canvas.addEventListener("pointerleave", () => { state.pointerInside = false; });
 els.canvas.addEventListener("pointerdown", (e) => {
   closePanel();
-  if (!state.inputAllowed) return;
+  if (e.pointerType === "touch" || !state.inputAllowed) return;
   els.canvas.setPointerCapture(e.pointerId);
   state.lastLocalMove = performance.now();
-  sendInput({ kind: "down", button: e.button, ...norm(e) });
+  sendInput({ kind: "down", button: e.button, ...norm(e.clientX, e.clientY) });
 });
-els.canvas.addEventListener("pointerup", (e) => sendInput({ kind: "up", button: e.button, ...norm(e) }));
-els.canvas.addEventListener("contextmenu", (e) => state.inputAllowed && e.preventDefault());
+els.canvas.addEventListener("pointerup", (e) => {
+  if (e.pointerType !== "touch") sendInput({ kind: "up", button: e.button, ...norm(e.clientX, e.clientY) });
+});
+els.canvas.addEventListener("contextmenu", (e) => e.preventDefault());
 els.canvas.addEventListener("wheel", (e) => {
-  if (!state.inputAllowed) return;
   e.preventDefault();
   const k = e.deltaMode === 1 ? 33 : e.deltaMode === 2 ? 400 : 1;
+  if (e.ctrlKey || e.metaKey) {  // also what trackpad pinch sends
+    zoomAt(state.view.s * Math.exp(-e.deltaY * k * 0.002), e.clientX, e.clientY);
+    return;
+  }
   sendInput({ kind: "wheel", dx: e.deltaX * k, dy: e.deltaY * k });
 }, { passive: false });
 
-function isUiTarget(t) { return t instanceof Element && !!t.closest("#panel, #toolbar, #fs-prompt"); }
+// Touch: tap = click, long-press = right-click, drag = mouse drag (or pan when zoomed),
+// two fingers = pinch zoom + pan.
+const touches = new Map();
+let gesture = null;
+const dist = (a, b) => Math.hypot(a.x - b.x, a.y - b.y);
+const mid = (a, b) => ({ x: (a.x + b.x) / 2, y: (a.y + b.y) / 2 });
+
+els.stage = $("stage");
+els.stage.addEventListener("pointerdown", (e) => {
+  if (e.pointerType !== "touch") return;
+  els.stage.setPointerCapture(e.pointerId);
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (touches.size === 1) {
+    gesture = { type: "pending", x0: e.clientX, y0: e.clientY, last: { x: e.clientX, y: e.clientY } };
+    gesture.timer = setTimeout(() => {
+      if (gesture?.type === "pending") { click(gesture.x0, gesture.y0, 2); gesture.type = "done"; navigator.vibrate?.(15); }
+    }, 550);
+  } else if (touches.size === 2) {
+    if (gesture?.type === "drag") sendInput({ kind: "up", button: 0, ...norm(gesture.last.x, gesture.last.y) });
+    clearTimeout(gesture?.timer);
+    const [a, b] = [...touches.values()];
+    gesture = { type: "pinch", d0: dist(a, b), m0: mid(a, b), s0: state.view.s, tx0: state.view.tx, ty0: state.view.ty };
+  }
+});
+
+els.stage.addEventListener("pointermove", (e) => {
+  if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+  touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+  if (!gesture) return;
+  if (gesture.type === "pinch" && touches.size >= 2) {
+    const [a, b] = [...touches.values()];
+    const m = mid(a, b);
+    const s = Math.min(MAX_ZOOM, Math.max(1, gesture.s0 * dist(a, b) / gesture.d0));
+    // Screen position of content point l is base + t + s*l. Keep the point that was
+    // under the starting midpoint m0 under the current midpoint m.
+    const { w, h } = cssSize();
+    const bx = (innerWidth - w) / 2;
+    const by = (innerHeight - h) / 2;
+    const v = state.view;
+    v.tx = m.x - bx - s * (gesture.m0.x - bx - gesture.tx0) / gesture.s0;
+    v.ty = m.y - by - s * (gesture.m0.y - by - gesture.ty0) / gesture.s0;
+    v.s = s;
+    applyView();
+    return;
+  }
+  const p = { x: e.clientX, y: e.clientY };
+  if (gesture.type === "pending" && dist(p, { x: gesture.x0, y: gesture.y0 }) > 10) {
+    clearTimeout(gesture.timer);
+    if (state.view.s > 1.001 || !state.inputAllowed) gesture.type = "pan";
+    else {
+      gesture.type = "drag";
+      sendInput({ kind: "move", ...norm(gesture.x0, gesture.y0) });
+      sendInput({ kind: "down", button: 0, ...norm(gesture.x0, gesture.y0) });
+    }
+  }
+  if (gesture.type === "pan") {
+    state.view.tx += p.x - gesture.last.x;
+    state.view.ty += p.y - gesture.last.y;
+    applyView();
+  } else if (gesture.type === "drag") {
+    sendInput({ kind: "move", ...norm(p.x, p.y) });
+  }
+  gesture.last = p;
+});
+
+function endTouch(e) {
+  if (e.pointerType !== "touch" || !touches.has(e.pointerId)) return;
+  touches.delete(e.pointerId);
+  if (gesture?.type === "pending" && e.type === "pointerup") { clearTimeout(gesture.timer); click(gesture.x0, gesture.y0, 0); }
+  if (gesture?.type === "drag") sendInput({ kind: "up", button: 0, ...norm(e.clientX, e.clientY) });
+  if (touches.size === 0) gesture = null;
+  else if (gesture?.type === "pinch") gesture = { type: "done" };  // lift both fingers before the next gesture
+}
+els.stage.addEventListener("pointerup", endTouch);
+els.stage.addEventListener("pointercancel", endTouch);
+
+function isUiTarget(t) { return t instanceof Element && !!t.closest("#panel, #toolbar, #fs-prompt, #zoom-reset"); }
 for (const type of ["keydown", "keyup"]) {
   window.addEventListener(type, (e) => {
     if (els.viewer.hidden || isUiTarget(e.target)) return;
@@ -256,6 +427,19 @@ els.typeSend.addEventListener("click", () => {
   const text = els.typeText.value;
   if (text) { sendInput({ kind: "text", text }); els.typeText.value = ""; }
 });
+
+// ------------------------------------------------------------------ overlays
+let identifyTimer;
+function showIdentify(index, ms) {
+  els.identifyNum.textContent = index;
+  els.identifyText.textContent = `Monitor ${index}`;
+  els.identify.hidden = false;
+  els.identify.classList.remove("pop");
+  void els.identify.offsetWidth; // restart the animation
+  els.identify.classList.add("pop");
+  clearTimeout(identifyTimer);
+  identifyTimer = setTimeout(() => { els.identify.hidden = true; }, ms);
+}
 
 // ------------------------------------------------------------------ settings panel
 function syncPanel() {
@@ -299,13 +483,14 @@ els.settingsBtn.addEventListener("click", () => {
 
 // ------------------------------------------------------------------ UI
 function setStatus(text, kind = "") {
-  els.status.textContent = text;
+  els.statusText.textContent = text;
   els.status.className = `pill ${kind}`;
 }
 
 function showViewer() {
   els.login.hidden = true;
   els.viewer.hidden = false;
+  els.connectBtn.classList.remove("busy");
   fitCanvas();
   poke();
 }
@@ -313,9 +498,13 @@ function showViewer() {
 function showLogin(message) {
   els.viewer.hidden = true;
   els.fsPrompt.hidden = true;
+  els.waiting.hidden = true;
+  els.connectBtn.classList.remove("busy");
   closePanel();
+  resetZoom();
   els.login.hidden = false;
   els.loginError.textContent = message || "";
+  if (message) { els.form.classList.remove("shake"); void els.form.offsetWidth; els.form.classList.add("shake"); }
   els.pin.value = "";
   els.pin.focus();
 }
@@ -347,13 +536,17 @@ document.addEventListener("visibilitychange", () => {
   if (document.visibilityState === "visible" && state.wantConnected) requestWakeLock();
 });
 
+els.pin.addEventListener("input", () => {
+  els.pin.value = els.pin.value.replace(/\D/g, "").slice(0, 6);
+  if (els.pin.value.length === 6) els.form.requestSubmit();
+});
 els.form.addEventListener("submit", (e) => {
   e.preventDefault();
   const pin = els.pin.value.trim();
   if (!/^\d{6}$/.test(pin)) { els.loginError.textContent = "The PIN has 6 digits."; return; }
   state.fromLink = false;
-  // Clicking Connect counts as a user gesture, so full screen is allowed right now.
-  if (prefs.autoFullscreen) { showViewer(); els.viewer.requestFullscreen?.().catch(() => {}); }
+  // Submitting counts as a user gesture, so full screen is allowed right now.
+  if (prefs.autoFullscreen) { showViewer(); els.waiting.hidden = false; els.viewer.requestFullscreen?.().catch(() => {}); }
   start(pin);
 });
 els.monitorSelect.addEventListener("change", () => send({ type: "monitor", index: Number(els.monitorSelect.value) }));

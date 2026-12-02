@@ -8,6 +8,7 @@ we never allow).
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING
 
 from aiohttp import web
@@ -31,7 +32,7 @@ def _is_local(request: web.Request) -> bool:
 
 
 def receiver_url(server: ScreenLinkServer) -> str:
-    return f"http://{lan_ip()}:{server.port}/#pin={server.pairing.pin}"
+    return f"{server.scheme}://{lan_ip()}:{server.port}/#pin={server.pairing.pin}"
 
 
 def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None:
@@ -55,6 +56,9 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "pin": server.pairing.pin,
             "monitors": [m.to_dict() for m in server.source.monitors()],
             "input": bool(server.settings.allow_input and server.controller),
+            "https": server.scheme == "https",
+            "fingerprint": server.fingerprint,
+            "localName": server.advertiser.url if server.advertiser and server.advertiser.active else None,
             "receivers": [s.to_dict() for s in server.sessions.values()],
         }, headers={"Cache-Control": "no-store"})
 
@@ -70,7 +74,20 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
         ok = server.kick(int(request.match_info["sid"]))
         return web.json_response({"ok": ok}, status=200 if ok else 404)
 
+    async def thumb(request: web.Request):
+        data = await asyncio.to_thread(server.thumbnail, int(request.match_info["idx"]))
+        if data is None:
+            raise web.HTTPNotFound()
+        return web.Response(body=data, content_type="image/jpeg", headers={"Cache-Control": "no-store"})
+
+    async def identify(request: web.Request):
+        idx = request.query.get("monitor")
+        count = await server.identify(int(idx) if idx and idx.isdigit() else None)
+        return web.json_response({"receivers": count})
+
     app.router.add_get("/host", guard(page))
+    app.router.add_get("/host/api/thumb/{idx:\\d+}.jpg", guard(thumb))
+    app.router.add_post("/host/api/identify", guard(identify, action=True))
     app.router.add_get("/host/api/state", guard(state))
     app.router.add_get("/host/qr.svg", guard(qr))
     app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))

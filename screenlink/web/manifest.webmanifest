@@ -1,0 +1,12 @@
+{
+  "name": "ScreenLink",
+  "short_name": "ScreenLink",
+  "description": "Use this device as an extra screen for your laptop.",
+  "start_url": "/",
+  "display": "fullscreen",
+  "background_color": "#000000",
+  "theme_color": "#000000",
+  "icons": [
+    { "src": "/static/logo.svg", "sizes": "any", "type": "image/svg+xml", "purpose": "any" }
+  ]
+}

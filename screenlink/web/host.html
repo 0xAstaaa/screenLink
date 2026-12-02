@@ -4,12 +4,14 @@
 <meta charset="utf-8">
 <meta name="viewport" content="width=device-width, initial-scale=1">
 <title>ScreenLink Host</title>
+<link rel="icon" href="/static/logo.svg" type="image/svg+xml">
 <link rel="stylesheet" href="/static/style.css">
 </head>
 <body class="host">
+  <div class="bg-glow" aria-hidden="true"></div>
   <main class="host-wrap">
     <header class="host-head">
-      <h1>ScreenLink</h1>
+      <div class="brand"><img src="/static/logo.svg" alt="" width="40" height="40"><h1>ScreenLink</h1></div>
       <span id="host-status" class="pill">Starting…</span>
     </header>
 
@@ -17,33 +19,40 @@
       <div class="qr-box"><img id="qr" alt="QR code to connect a receiver" width="220" height="220"></div>
       <div class="pair-info">
         <h2>Connect another device</h2>
-        <p class="muted">On the other laptop or tablet, scan the QR code or open this link in a browser:</p>
+        <p class="muted">Scan the QR code with the other device, or open this link in its browser:</p>
         <div class="url-row">
           <code id="url">…</code>
           <button id="copy-btn" type="button" class="secondary">Copy</button>
         </div>
-        <p class="muted">Or open the address without the <code>#pin=…</code> part and type the PIN:</p>
+        <p id="local-name-row" class="muted" hidden>Or just type <code id="local-name"></code> and enter the PIN:</p>
+        <p id="no-local-name" class="muted">Or open the address without the <code>#pin=…</code> part and type the PIN:</p>
         <div class="pin" id="pin" aria-label="PIN">······</div>
-        <button id="new-pin-btn" type="button" class="secondary">New PIN</button>
+        <div class="row">
+          <button id="new-pin-btn" type="button" class="secondary">New PIN</button>
+          <span id="https-badge" class="pill" hidden title="">🔒 HTTPS</span>
+        </div>
         <p class="muted small">A new PIN stops new connections with the old one. Devices already connected stay connected.</p>
       </div>
     </section>
 
     <section class="card">
+      <div class="section-head">
+        <h2>Your screens</h2>
+        <button id="identify-all" type="button" class="secondary">Identify all</button>
+      </div>
+      <p class="muted small">Live layout of this computer's monitors. Pick the virtual one on your second laptop to get an <em>extended</em> screen.</p>
+      <div id="map" class="map" aria-label="Monitor layout"></div>
+    </section>
+
+    <section class="card">
       <h2>Connected devices <span id="count" class="pill">0</span></h2>
-      <p id="empty" class="muted">No devices connected yet.</p>
+      <p id="empty" class="muted">No devices connected yet. Scan the QR code to start.</p>
       <div class="table-scroll">
         <table id="receivers" hidden>
           <thead><tr><th>Device</th><th>Address</th><th>Monitor</th><th>FPS</th><th>Bandwidth</th><th>Quality</th><th>Connected</th><th></th></tr></thead>
           <tbody></tbody>
         </table>
       </div>
-    </section>
-
-    <section class="card">
-      <h2>Monitors</h2>
-      <ul id="monitors" class="monitors"></ul>
-      <p class="muted small">Want an <em>extended</em> screen? Add a virtual monitor first (see the README), then pick it on the receiver.</p>
       <p class="muted small">Remote mouse and keyboard: <strong id="input-state">…</strong></p>
     </section>
   </main>

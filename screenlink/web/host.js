@@ -1,8 +1,11 @@
 "use strict";
-// Host dashboard: shows the pairing QR/PIN and the connected receivers.
+// Host dashboard: pairing QR/PIN, a live map of this computer's monitors,
+// and the connected receivers.
 
 const $ = (id) => document.getElementById(id);
 let lastUrl = "";
+let mapKey = "";
+const tiles = new Map(); // monitor index -> { el, img, chips }
 
 function fmtKbps(k) { return k >= 1000 ? `${(k / 1000).toFixed(1)} Mb/s` : `${k} kb/s`; }
 function fmtAge(s) {
@@ -17,10 +20,63 @@ async function action(path) {
   return r.json();
 }
 
-function cell(text) { const td = document.createElement("td"); td.textContent = text; return td; }
+function el(tag, props = {}, ...children) {
+  const e = Object.assign(document.createElement(tag), props);
+  e.append(...children);
+  return e;
+}
 
+// ------------------------------------------------------------------ monitor map
+function buildMap(monitors) {
+  const map = $("map");
+  tiles.clear();
+  const minX = Math.min(...monitors.map((m) => m.left));
+  const minY = Math.min(...monitors.map((m) => m.top));
+  const maxX = Math.max(...monitors.map((m) => m.left + m.width));
+  const maxY = Math.max(...monitors.map((m) => m.top + m.height));
+  const totalW = maxX - minX;
+  const totalH = maxY - minY;
+  map.style.aspectRatio = `${totalW} / ${totalH}`;
+  map.style.width = `min(100%, ${Math.round((380 * totalW) / totalH)}px)`;
+
+  map.replaceChildren(...monitors.map((m) => {
+    const img = el("img", { alt: `Monitor ${m.index} preview`, draggable: false });
+    const chips = el("div", { className: "chips" });
+    const identify = el("button", { type: "button", className: "secondary tiny", textContent: "Identify" });
+    identify.onclick = () => action(`/host/api/identify?monitor=${m.index}`).catch(() => {});
+    const tile = el("div", { className: "mon" },
+      img,
+      el("div", { className: "mon-label" }, el("strong", { textContent: m.index }), ` ${m.width}×${m.height}`),
+      chips, identify);
+    Object.assign(tile.style, {
+      left: `${((m.left - minX) / totalW) * 100}%`, top: `${((m.top - minY) / totalH) * 100}%`,
+      width: `${(m.width / totalW) * 100}%`, height: `${(m.height / totalH) * 100}%`,
+    });
+    tiles.set(m.index, { el: tile, img, chips });
+    return tile;
+  }));
+  refreshThumbs();
+}
+
+function refreshThumbs() {
+  for (const [index, t] of tiles) {
+    const next = new Image();
+    next.onload = () => { t.img.src = next.src; t.el.classList.add("live"); };
+    next.src = `/host/api/thumb/${index}.jpg?t=${Date.now()}`;
+  }
+}
+
+function updateChips(receivers) {
+  for (const [index, t] of tiles) {
+    const here = receivers.filter((r) => r.monitor === index);
+    t.chips.replaceChildren(...here.map((r) => el("span", { className: "chip", textContent: r.device })));
+    t.el.classList.toggle("watched", here.length > 0);
+  }
+}
+
+// ------------------------------------------------------------------ render
 function render(st) {
-  $("host-status").textContent = "Running";
+  $("host-status").textContent = "● Live";
   $("host-status").className = "pill ok";
   if (st.url !== lastUrl) {
     lastUrl = st.url;
@@ -28,23 +84,25 @@ function render(st) {
     $("qr").src = `/host/qr.svg?t=${Date.now()}`;
   }
   $("pin").textContent = st.pin;
+  $("local-name-row").hidden = !st.localName;
+  $("no-local-name").hidden = !!st.localName;
+  if (st.localName) $("local-name").textContent = st.localName;
+  $("https-badge").hidden = !st.https;
+  if (st.fingerprint) $("https-badge").title = `Certificate SHA-256:\n${st.fingerprint}`;
   $("input-state").textContent = st.input ? "allowed" : "off (start with --allow-input to enable)";
-  $("monitors").replaceChildren(...st.monitors.map((m) => {
-    const li = document.createElement("li");
-    li.textContent = `Monitor ${m.index}: ${m.width}×${m.height} at (${m.left}, ${m.top})`;
-    return li;
-  }));
+
+  const key = JSON.stringify(st.monitors);
+  if (key !== mapKey) { mapKey = key; buildMap(st.monitors); }
+  updateChips(st.receivers);
 
   const rows = st.receivers.map((r) => {
-    const tr = document.createElement("tr");
-    tr.append(cell(r.device), cell(r.peer), cell(`${r.monitor} (${r.resolution})`),
-      cell(r.fps), cell(fmtKbps(r.kbps)), cell(r.quality), cell(fmtAge(r.connectedFor)));
-    const td = document.createElement("td");
-    const b = document.createElement("button");
-    b.type = "button"; b.className = "secondary"; b.textContent = "Disconnect";
+    const b = el("button", { type: "button", className: "secondary tiny", textContent: "Disconnect" });
     b.onclick = () => action(`/host/api/kick/${r.id}`).then(refresh).catch(() => {});
-    td.append(b); tr.append(td);
-    return tr;
+    return el("tr", {},
+      el("td", { textContent: r.device }), el("td", { textContent: r.peer }),
+      el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.fps }),
+      el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.quality }),
+      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, b));
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);
   $("receivers").hidden = rows.length === 0;
@@ -64,11 +122,13 @@ async function refresh() {
 }
 
 $("copy-btn").onclick = async () => {
-  try { await navigator.clipboard.writeText(lastUrl); $("copy-btn").textContent = "Copied"; }
+  try { await navigator.clipboard.writeText(lastUrl); $("copy-btn").textContent = "Copied ✓"; }
   catch { $("copy-btn").textContent = "Copy failed"; }
   setTimeout(() => ($("copy-btn").textContent = "Copy"), 1500);
 };
 $("new-pin-btn").onclick = () => action("/host/api/new-pin").then(refresh).catch(() => {});
+$("identify-all").onclick = () => action("/host/api/identify").catch(() => {});
 
 refresh();
 setInterval(refresh, 1000);
+setInterval(() => { if (!document.hidden) refreshThumbs(); }, 2000);

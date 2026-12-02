@@ -247,3 +247,74 @@ def test_dashboard_lists_and_kicks_receivers():
                 if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING):
                     break
     asyncio.run(go())
+
+
+def test_identify_and_thumbnails():
+    async def go():
+        async with running(StaticSource(320, 200, count=2)) as (_, ts, cs):
+            ws, _ = await _connect(ts, cs, monitor=2)
+            await _next_update(ws)
+            r = await cs.post(ts.make_url("/host/api/identify?monitor=2"), headers={"X-ScreenLink": "1"})
+            assert (await r.json()) == {"receivers": 1}
+            assert (await _next_json(ws, "identify"))["monitor"] == 2
+
+            r = await cs.get(ts.make_url("/host/api/thumb/1.jpg"))
+            assert r.status == 200 and r.content_type == "image/jpeg"
+            assert Image.open(io.BytesIO(await r.read())).size[0] <= 360
+            assert (await cs.get(ts.make_url("/host/api/thumb/9.jpg"))).status == 404
+            r = await cs.get(ts.make_url("/host/api/thumb/1.jpg"), headers={"Host": "evil.example"})
+            assert r.status == 403
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- https / discovery
+def test_certificate_created_once_and_reused(tmp_path):
+    import os
+    import ssl
+
+    from screenlink.tls import ensure_certificate, server_context
+
+    cert, key, fp = ensure_certificate(tmp_path, hostname="mybox")
+    assert cert.exists() and key.exists()
+    assert len(fp.split(":")) == 32
+    if os.name == "posix":
+        assert key.stat().st_mode & 0o777 == 0o600
+    assert ensure_certificate(tmp_path, hostname="mybox")[2] == fp  # reused, same fingerprint
+    assert isinstance(server_context(cert, key), ssl.SSLContext)
+
+
+def test_stream_over_https(tmp_path):
+    from aiohttp import web
+
+    from screenlink.tls import ensure_certificate, server_context
+
+    async def go():
+        cert, key, _ = ensure_certificate(tmp_path)
+        srv = ScreenLinkServer(StaticSource(), Pairing(pin=PIN), StreamSettings())
+        runner = web.AppRunner(srv.build_app())
+        await runner.setup()
+        site = web.TCPSite(runner, "127.0.0.1", 0, ssl_context=server_context(cert, key))
+        await site.start()
+        port = site._server.sockets[0].getsockname()[1]
+        try:
+            async with ClientSession() as cs:
+                async with cs.ws_connect(f"wss://127.0.0.1:{port}/ws", ssl=False) as ws:
+                    await ws.send_json({"type": "auth", "pin": PIN})
+                    assert (await ws.receive_json(timeout=5))["type"] == "hello"
+                    assert (await _next_update(ws)).is_key
+        finally:
+            await runner.cleanup()
+    asyncio.run(go())
+
+
+def test_mdns_service_info():
+    from screenlink.discovery import Advertiser, build_service_info
+
+    info = build_service_info("desk", "192.168.1.20", 8765, https=True)
+    assert info.server == "desk.local."
+    assert info.port == 8765
+    assert info.parsed_addresses() == ["192.168.1.20"]
+    assert info.properties[b"scheme"] == b"https"
+    assert Advertiser("desk", "192.168.1.20", 8765, False).url == "http://desk.local:8765"
+    # no LAN address -> nothing to announce, and no error
+    assert asyncio.run(Advertiser("desk", "127.0.0.1", 8765, False).start()) is False

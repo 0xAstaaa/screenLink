@@ -16,6 +16,8 @@ dependencies = [
     "Pillow>=10.0",
     "qrcode>=7.4",
     "pynput>=1.7",
+    "zeroconf>=0.130",
+    "cryptography>=42",
 ]
 
 [project.optional-dependencies]

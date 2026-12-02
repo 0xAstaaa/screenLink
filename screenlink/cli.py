@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import argparse
 import logging
+import re
 import sys
 import webbrowser
 
@@ -11,6 +12,7 @@ from aiohttp import web
 
 from . import __version__
 from .capture import MssSource, TestPatternSource
+from .discovery import Advertiser
 from .input_control import try_create
 from .pairing import Pairing, lan_ip, terminal_qr
 from .server import ScreenLinkServer, StreamSettings
@@ -35,6 +37,11 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="let receivers control this machine's mouse/keyboard")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
                    help="'test' streams an animated pattern instead of the real screen")
+    p.add_argument("--https", action="store_true",
+                   help="encrypt the connection with a self-signed certificate (browsers warn once)")
+    p.add_argument("--name", default="screenlink",
+                   help="network name: receivers can open http://NAME.local:PORT (default: screenlink)")
+    p.add_argument("--no-mdns", action="store_true", help="don't announce NAME.local on the network")
     p.add_argument("--no-browser", action="store_true",
                    help="don't open the host dashboard in a browser on start")
     p.add_argument("--list-monitors", action="store_true")
@@ -59,6 +66,11 @@ def main(argv=None) -> int:
         print("No monitors found.", file=sys.stderr)
         return 1
 
+    name = args.name.lower()
+    if not re.fullmatch(r"[a-z0-9]([a-z0-9-]{0,61}[a-z0-9])?", name):
+        print("--name may only use letters, digits and hyphens.", file=sys.stderr)
+        return 2
+
     pairing = Pairing(pin=args.pin)
     settings = StreamSettings(
         fps=max(5, min(60, args.fps)), quality=max(20, min(95, args.quality)),
@@ -67,23 +79,46 @@ def main(argv=None) -> int:
     controller = try_create() if args.source == "screen" else None
     server = ScreenLinkServer(source, pairing, settings, controller)
     server.port = args.port
-    dashboard = f"http://127.0.0.1:{args.port}/host"
+    ssl_context = None
+    if args.https:
+        from .tls import ensure_certificate, server_context
+        cert, key, server.fingerprint = ensure_certificate(hostname=name)
+        ssl_context = server_context(cert, key)
+        server.scheme = "https"
+    ip = lan_ip()
+    advertiser = None if args.no_mdns else Advertiser(name, ip, args.port, args.https)
+    server.advertiser = advertiser
+    dashboard = f"{server.scheme}://127.0.0.1:{args.port}/host"
 
-    url = f"http://{lan_ip()}:{args.port}/#pin={pairing.pin}"
+    url = f"{server.scheme}://{ip}:{args.port}/#pin={pairing.pin}"
     print()
     print("  ScreenLink is running.")
     print("  Monitors:", ", ".join(f"{m.index}={m.width}x{m.height}" for m in monitors))
     print()
     print("  On the other laptop, open this in a browser (or scan the QR code):")
     print(f"     {url}")
+    if advertiser:
+        print(f"  or simply: {advertiser.url}")
     print(f"  PIN: {pairing.pin}")
     print(terminal_qr(url))
+    if server.fingerprint:
+        print("  HTTPS is on. The browser will warn that the certificate is self-signed;")
+        print("  it's safe to continue if this fingerprint matches what the browser shows:")
+        print(f"     SHA-256 {server.fingerprint}")
     print(f"  Dashboard (this laptop only): {dashboard}")
     if args.allow_input:
         print("  Input from receivers is ENABLED.")
     print("  Press Ctrl+C to stop.\n")
 
     app = server.build_app()
+    if advertiser:
+        async def announce(_app):
+            await advertiser.start()
+
+        async def unannounce(_app):
+            await advertiser.stop()
+        app.on_startup.append(announce)
+        app.on_cleanup.append(unannounce)
     if not args.no_browser:
         async def open_dashboard(_app):
             try:
@@ -91,6 +126,6 @@ def main(argv=None) -> int:
             except Exception:
                 pass
         app.on_startup.append(open_dashboard)
-    web.run_app(app, host=args.bind, port=args.port, print=None)
+    web.run_app(app, host=args.bind, port=args.port, ssl_context=ssl_context, print=None)
     return 0
 

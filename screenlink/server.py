@@ -18,14 +18,18 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
 from __future__ import annotations
 
 import asyncio
+import io
 import itertools
 import json
 import logging
+import mimetypes
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
 
+import numpy as np
 from aiohttp import WSMsgType, web
+from PIL import Image
 
 from .capture import Monitor, Source
 from .encoder import FrameEncoder
@@ -33,6 +37,7 @@ from .input_control import InputController
 from .pairing import Pairing
 from .protocol import pack
 
+mimetypes.add_type("application/manifest+json", ".webmanifest")
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
 
@@ -171,6 +176,9 @@ class ScreenLinkServer:
         self.sessions: dict[int, Session] = {}
         self._ids = itertools.count(1)
         self.port: int | None = None
+        self.scheme = "http"
+        self.fingerprint: str | None = None   # set in --https mode
+        self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
 
     # ---------------------------------------------------------------- app
     def build_app(self) -> web.Application:
@@ -203,6 +211,31 @@ class ScreenLinkServer:
             except (TypeError, ValueError):
                 break
         return mons[-1]
+
+    async def identify(self, monitor_index: int | None = None) -> int:
+        """Flash the monitor number on receivers (all, or those showing one monitor)."""
+        count = 0
+        for s in list(self.sessions.values()):
+            if monitor_index is None or s.monitor.index == monitor_index:
+                try:
+                    await s.ws.send_json({"type": "identify", "monitor": s.monitor.index})
+                    count += 1
+                except ConnectionResetError:
+                    pass
+        return count
+
+    def thumbnail(self, monitor_index: int, width: int = 360) -> bytes | None:
+        """Small JPEG preview of a monitor for the dashboard."""
+        mon = next((m for m in self.source.monitors() if m.index == monitor_index), None)
+        if mon is None:
+            return None
+        frame = self.source.grab(mon)
+        arr = np.ascontiguousarray(frame.pixels)
+        img = Image.frombuffer("RGB", (arr.shape[1], arr.shape[0]), arr, "raw", frame.mode, 0, 1)
+        img.thumbnail((width, width), Image.Resampling.BILINEAR)
+        buf = io.BytesIO()
+        img.save(buf, format="JPEG", quality=60)
+        return buf.getvalue()
 
     def kick(self, session_id: int) -> bool:
         s = self.sessions.get(session_id)
