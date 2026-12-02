@@ -43,7 +43,9 @@ when asked (for private networks).
 | `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
 | `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
 | `--no-browser` | Don't open the host dashboard on start |
-| `--https` | Encrypt the connection (self-signed certificate, see below) |
+| `--https` | Encrypt the connection (self-signed certificate, see below). Also needed for H.264 video |
+| `--codec auto` | `auto`: H.264 video when the receiver supports it, else JPEG tiles. `jpeg`: always JPEG tiles |
+| `--encoder auto` | H.264 encoder: `nvenc` (NVIDIA), `qsv` (Intel), `amf` (AMD), `videotoolbox` (Mac), `x264` (software). `auto` picks the first that works |
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
@@ -53,8 +55,11 @@ To use **several** laptops, open the link on each one and pick a different monit
 
 ## Features
 
-- **Fast updates:** only the parts of the screen that changed are sent. Typing uses about 20× less
-  bandwidth than sending whole frames.
+- **H.264 video** (with `--https`): the screen is sent as real video, using your GPU's encoder
+  (NVIDIA, Intel, AMD or Apple) when available and x264 otherwise, and decoded by the browser's
+  hardware decoder. A scrolling 1080p terminal needs about **0.25 Mb/s instead of about 9.6 Mb/s** with JPEG tiles.
+- **Fast updates without H.264:** only the parts of the screen that changed are sent as JPEG tiles.
+  Typing uses about 20× less bandwidth than sending whole frames.
 - **Smooth cursor:** the pointer has its own 100 Hz channel, so it glides onto the second screen
   even while the picture is updating.
 - **Adaptive quality:** on a slow network the picture gets softer instead of lagging behind, and when
@@ -98,7 +103,11 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 ## How it works
 
 - `screenlink/capture.py` grabs the chosen monitor with `mss`.
-- `screenlink/encoder.py` compares each frame with the previous one in 64×64 tiles (with numpy),
+- `screenlink/video.py` encodes H.264 with PyAV (FFmpeg): constrained baseline, no B-frames, zero-latency
+  settings, keyframes on demand. It probes hardware encoders and falls back to x264. The receiver decodes
+  with WebCodecs. Browsers only offer WebCodecs on secure pages, which is why H.264 needs `--https`.
+  Without it the receiver automatically uses JPEG tiles.
+- `screenlink/encoder.py` (JPEG tiles) compares each frame with the previous one in 64×64 tiles (with numpy),
   merges the changed tiles into rectangles and JPEG-encodes only those. If most of the screen
   changed it sends one full frame instead.
 - `screenlink/protocol.py` defines the binary update format: a small header, then the rectangles.
@@ -143,7 +152,8 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
 - [x] MVP: JPEG over WebSocket, PIN/QR pairing, cursor overlay, remote input, multiple receivers
 - [x] Changed-region updates, adaptive quality, 100 Hz cursor, host dashboard, receiver settings
-- [ ] H.264 hardware encoding + WebRTC for lower latency and bandwidth
+- [x] H.264 video with hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox) and x264
+- [ ] WebRTC transport (UDP) for even lower latency on busy Wi-Fi
 - [x] HTTPS with a self-signed certificate and fingerprint check (`--https`)
 - [x] Auto-discovery (mDNS): open `screenlink.local` instead of an IP address
 - [x] Touch gestures, zoom/pan, identify monitors, live monitor map, connection bars
