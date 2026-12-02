@@ -1,5 +1,7 @@
 # ScreenLink
 
+[![CI](https://github.com/0xAstaaa/screenLink/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAstaaa/screenLink/actions/workflows/ci.yml)
+
 Use another laptop as an extra screen for your main laptop over Wi-Fi.
 The second laptop can run **any OS**: it only needs a web browser.
 
@@ -85,10 +87,16 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 ## Development
 
 ```bash
-pip install -r requirements.txt pytest
+pip install -e ".[dev]"
+ruff check .
 python -m pytest
 python -m screenlink --source test   # no real screen needed
 ```
+
+CI (`.github/workflows/ci.yml`) runs lint and tests on Windows, Linux and macOS for every push
+and pull request. Pushing a tag like `v0.2.0` runs `.github/workflows/release.yml`, which builds
+standalone executables for all three OSes and attaches them to a GitHub Release.
+See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 
 ## Roadmap
 
@@ -97,4 +105,5 @@ python -m screenlink --source test   # no real screen needed
 - [ ] HTTPS with a self-signed certificate and fingerprint shown in the QR
 - [ ] Wayland capture via PipeWire, macOS virtual display
 - [ ] Auto-discovery (mDNS) so receivers find the host without typing an IP
-- [ ] Tray app / single-file executables (PyInstaller)
+- [x] Single-file executables (PyInstaller, built on release)
+- [ ] Tray app

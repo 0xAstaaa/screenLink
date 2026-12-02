@@ -1,0 +1,80 @@
+name: Release
+
+# Push a tag like v0.2.0 to build standalone executables for Windows, Linux
+# and macOS and publish them as a GitHub Release.
+#   git tag v0.2.0 && git push origin v0.2.0
+on:
+  push:
+    tags: ["v*"]
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+jobs:
+  build:
+    name: Build ${{ matrix.asset }}
+    runs-on: ${{ matrix.os }}
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - os: windows-latest
+            asset: screenlink-windows-x64.exe
+          - os: ubuntu-latest
+            asset: screenlink-linux-x64
+          - os: macos-latest
+            asset: screenlink-macos-arm64
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.13"
+      - name: Check tag matches package version
+        if: startsWith(github.ref, 'refs/tags/v')
+        run: |
+          version=$(python -c "import re; print(re.search(r'\"(.+)\"', open('screenlink/__init__.py').read())[1])")
+          if [ "v$version" != "$GITHUB_REF_NAME" ]; then
+            echo "::error::Tag $GITHUB_REF_NAME does not match screenlink/__init__.py version $version"
+            exit 1
+          fi
+      - name: Install
+        run: python -m pip install . pyinstaller
+      - name: Build executable
+        run: |
+          pyinstaller --onefile --name screenlink \
+            --add-data "screenlink/web:screenlink/web" \
+            --collect-submodules pynput \
+            scripts/pyinstaller_entry.py
+          exe=dist/screenlink; [ -f dist/screenlink.exe ] && exe=dist/screenlink.exe
+          mv "$exe" "dist/${{ matrix.asset }}"
+      - name: Smoke test executable
+        run: ./dist/${{ matrix.asset }} --version
+      - uses: actions/upload-artifact@v4
+        with:
+          name: ${{ matrix.asset }}
+          path: dist/${{ matrix.asset }}
+
+  publish:
+    name: Publish GitHub Release
+    needs: build
+    if: startsWith(github.ref, 'refs/tags/v')
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/download-artifact@v4
+        with:
+          path: assets
+          merge-multiple: true
+      - name: Create release
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          gh release create "$GITHUB_REF_NAME" assets/* \
+            --repo "$GITHUB_REPOSITORY" \
+            --title "ScreenLink $GITHUB_REF_NAME" \
+            --generate-notes

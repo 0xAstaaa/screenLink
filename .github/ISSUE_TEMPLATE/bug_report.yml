@@ -1,0 +1,46 @@
+name: Bug report
+description: Something doesn't work as expected
+labels: [bug]
+body:
+  - type: textarea
+    id: what
+    attributes:
+      label: What happened?
+      description: What did you do, what did you expect, and what happened instead?
+    validations:
+      required: true
+  - type: input
+    id: host
+    attributes:
+      label: Main laptop (host) OS
+      placeholder: e.g. Windows 11, Ubuntu 24.04 (X11), macOS 15
+    validations:
+      required: true
+  - type: input
+    id: receiver
+    attributes:
+      label: Second laptop (receiver) OS and browser
+      placeholder: e.g. Fedora 41 + Firefox 140
+    validations:
+      required: true
+  - type: input
+    id: version
+    attributes:
+      label: ScreenLink version
+      description: Output of `python -m screenlink --version`
+    validations:
+      required: true
+  - type: dropdown
+    id: display
+    attributes:
+      label: Which screen are you sharing?
+      options:
+        - Virtual monitor (extended screen)
+        - Real monitor
+        - Test pattern (--source test)
+  - type: textarea
+    id: logs
+    attributes:
+      label: Host terminal output
+      description: Run with `-v` for more detail. Remove your PIN before posting.
+      render: text
