@@ -16,6 +16,7 @@ from .discovery import Advertiser
 from .input_control import try_create
 from .pairing import Pairing, lan_ip, terminal_qr
 from .server import ScreenLinkServer, StreamSettings
+from .video import SPECS, pick_encoder
 
 
 def parse_args(argv=None) -> argparse.Namespace:
@@ -28,6 +29,10 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="monitor to share by default (see --list-monitors; default: last one)")
     p.add_argument("--fps", type=int, default=60, help="max frames per second (5-60)")
     p.add_argument("--quality", type=int, default=75, help="JPEG quality 20-95")
+    p.add_argument("--codec", choices=["auto", "h264", "jpeg"], default="auto",
+                   help="video codec: H.264 when the receiver supports it (auto), or always JPEG tiles")
+    p.add_argument("--encoder", choices=["auto", *SPECS], default="auto",
+                   help="H.264 encoder (default: a hardware encoder if one works, else x264)")
     p.add_argument("--no-adaptive", action="store_true",
                    help="keep quality fixed instead of lowering it when the network is slow")
     p.add_argument("--max-width", type=int, default=1920,
@@ -75,9 +80,10 @@ def main(argv=None) -> int:
     settings = StreamSettings(
         fps=max(5, min(60, args.fps)), quality=max(20, min(95, args.quality)),
         max_width=args.max_width or None, default_monitor=args.monitor,
-        allow_input=args.allow_input, adaptive=not args.no_adaptive)
+        allow_input=args.allow_input, adaptive=not args.no_adaptive, codec=args.codec)
     controller = try_create() if args.source == "screen" else None
-    server = ScreenLinkServer(source, pairing, settings, controller)
+    video_spec = None if args.codec == "jpeg" else pick_encoder(args.encoder)
+    server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -101,6 +107,15 @@ def main(argv=None) -> int:
         print(f"  or simply: {advertiser.url}")
     print(f"  PIN: {pairing.pin}")
     print(terminal_qr(url))
+    if video_spec:
+        print(f"  Video: H.264 with {video_spec.label}")
+        if not args.https:
+            print("     Add --https to use it: browsers only decode video on secure pages.")
+            print("     Until then receivers get JPEG tiles.")
+    elif args.codec == "jpeg":
+        print("  Video: JPEG tiles")
+    else:
+        print("  Video: JPEG tiles (for H.264 install PyAV: pip install av)")
     if server.fingerprint:
         print("  HTTPS is on. The browser will warn that the certificate is self-signed;")
         print("  it's safe to continue if this fingerprint matches what the browser shows:")

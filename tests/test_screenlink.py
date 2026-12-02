@@ -10,7 +10,17 @@ from PIL import Image
 from screenlink.capture import Frame, StaticSource, TestPatternSource
 from screenlink.encoder import FrameEncoder, tiles_to_rects
 from screenlink.pairing import Pairing
-from screenlink.protocol import FLAG_KEY, FLAG_REFINE, Rect, Update, pack, unpack
+from screenlink.protocol import (
+    FLAG_KEY,
+    FLAG_REFINE,
+    Rect,
+    Update,
+    VideoFrame,
+    pack,
+    pack_video,
+    unpack,
+    unpack_video,
+)
 from screenlink.server import ScreenLinkServer, StreamSettings
 
 PIN = "111111"
@@ -35,6 +45,12 @@ def test_protocol_roundtrip():
     u = Update(800, 600, FLAG_KEY, 70, [Rect(0, 0, 10, 10, b"abc"), Rect(64, 128, 5, 5, b"defg")])
     back = unpack(pack(u))
     assert back == u
+
+
+def test_video_frame_roundtrip():
+    f = VideoFrame(1920, 1080, True, b"\x00\x00\x00\x01\x67abc")
+    packed = pack_video(f)
+    assert packed[0] == 2 and unpack_video(packed) == f
 
 
 def test_tiles_merge_into_rectangles():
@@ -80,9 +96,9 @@ def test_encoder_downscales_and_handles_bgrx():
 
 # ---------------------------------------------------------------- server
 @asynccontextmanager
-async def running(source=None, **settings):
+async def running(source=None, video_spec=None, **settings):
     srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
-                           StreamSettings(**{"fps": 60, **settings}))
+                           StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec)
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
         srv.port = ts.port
         yield srv, ts, cs
@@ -163,7 +179,7 @@ def test_settings_change_quality_and_size():
         src = StaticSource(1920, 1080)
         async with running(src, max_width=None) as (_, ts, cs):
             ws, hello = await _connect(ts, cs, settings={"quality": 40, "fps": 30})
-            assert hello["settings"] == {"fps": 30, "quality": 40, "maxWidth": 0}
+            assert hello["settings"] == {"fps": 30, "quality": 40, "maxWidth": 0, "codec": "auto"}
             first = await _next_update(ws)
             assert first.quality == 40 and first.width == 1920
             await ws.send_json({"type": "settings", "quality": 60, "fps": 30, "maxWidth": 960})

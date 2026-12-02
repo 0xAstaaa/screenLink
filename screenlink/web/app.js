@@ -14,7 +14,7 @@ const els = {
   zoomOutLabel: $("zoom-out-label"),
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
-  showStats: $("show-stats"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
 };
 const ctx = els.canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -24,13 +24,25 @@ const PRESETS = {
   sharp: { fps: 30, quality: 90, maxWidth: 0 },
 };
 const MAX_ZOOM = 6;
+const H264_CODEC = "avc1.42E033";  // must match screenlink/video.py
+
+// Can this browser decode H.264? (WebCodecs only exists on secure pages: https or localhost.)
+const codecSupport = (async () => {
+  try {
+    if (!window.VideoDecoder) return ["jpeg"];
+    const r = await VideoDecoder.isConfigSupported({ codec: H264_CODEC, optimizeForLatency: true });
+    return r.supported ? ["h264", "jpeg"] : ["jpeg"];
+  } catch { return ["jpeg"]; }
+})();
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto" };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }
-function streamSettings() { return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth }; }
+function streamSettings() {
+  return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth, codec: prefs.codec };
+}
 
 const state = {
   ws: null, pin: null, monitor: null, inputAllowed: false, wantConnected: false, everConnected: false,
@@ -38,7 +50,10 @@ const state = {
   cursor: { visible: false, x: 0, y: 0 }, cursorDirty: false, lastLocalMove: -1e9, pointerInside: false,
   wakeLock: null, drawChain: Promise.resolve(), fromLink: false,
   view: { s: 1, tx: 0, ty: 0 },
+  codec: "jpeg", encoder: "", h264Available: false,
 };
+// H.264 decoder state (one decoder per connection)
+const video = { decoder: null, ws: null, pending: 0, waitingKey: true, keyRequested: false, ts: 0 };
 
 function deviceName() {
   const ua = navigator.userAgent;
@@ -61,13 +76,15 @@ function connect() {
   state.ws = ws;
   if (!state.everConnected) setStatus("Connecting…");
 
-  ws.onopen = () => ws.send(JSON.stringify({
+  ws.onopen = async () => ws.send(JSON.stringify({
     type: "auth", pin: state.pin, monitor: state.monitor, device: deviceName(), settings: streamSettings(),
+    codecs: await codecSupport,
   }));
 
   ws.onmessage = (ev) => {
     if (typeof ev.data !== "string") {
       const buf = ev.data;
+      if (new Uint8Array(buf, 0, 1)[0] === 2) { handleVideo(buf, ws); return; }
       // Draw strictly in order; ack each update (to this socket only) once drawn.
       state.drawChain = state.drawChain
         .then(() => drawUpdate(buf))
@@ -82,6 +99,7 @@ function connect() {
       : state.rtt * 0.7 + (performance.now() - msg.t) * 0.3;
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
+    else if (msg.type === "codec") setCodec(msg);
     else if (msg.type === "error") onAuthError(msg.message);
   };
 
@@ -107,6 +125,7 @@ function onHello(msg) {
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
   els.typeBox.hidden = !msg.input;
+  setCodec(msg);
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
   showViewer();
@@ -114,6 +133,14 @@ function onHello(msg) {
   setStatus(msg.input ? "Connected · control on" : "Connected", "ok");
   requestWakeLock();
   if (state.fromLink && prefs.autoFullscreen && !document.fullscreenElement) els.fsPrompt.hidden = false;
+}
+
+function setCodec(msg) {
+  state.codec = msg.codec;
+  state.encoder = msg.encoder || "";
+  state.h264Available = !!msg.h264Available || state.h264Available;
+  if (state.codec !== "h264") closeDecoder();
+  updateCodecHint();
 }
 
 function setMonitor(index) {
@@ -177,11 +204,83 @@ async function drawUpdate(buf) {
   state.updates += 1;
   state.bytes += buf.byteLength;
   state.quality = quality;
-  if (!state.gotPicture) {
-    state.gotPicture = true;
-    els.waiting.hidden = true;
-    els.canvas.classList.add("appear");
+  gotFirstPicture();
+}
+
+// ------------------------------------------------------------------ H.264 video
+function ackOn(ws) { if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"type":"ack"}'); }
+
+function closeDecoder() {
+  if (video.decoder && video.decoder.state !== "closed") { try { video.decoder.close(); } catch { /* closed */ } }
+  video.decoder = null;
+  video.pending = 0;
+}
+
+function newDecoder(ws) {
+  closeDecoder();
+  video.ws = ws;
+  video.waitingKey = true;
+  video.keyRequested = false;
+  const dec = new VideoDecoder({ output: onVideoFrame, error: decoderFailed });
+  dec.configure({ codec: H264_CODEC, optimizeForLatency: true });
+  // Ack as soon as the decoder has taken a chunk. Waiting for the decoded frame could
+  // stall the host if a decoder holds one frame back until it gets the next.
+  if ("ondequeue" in dec) dec.ondequeue = () => {
+    while (video.decoder === dec && video.pending > dec.decodeQueueSize) { video.pending--; ackOn(video.ws); }
+  };
+  video.decoder = dec;
+}
+
+function handleVideo(buf, ws) {
+  const dv = new DataView(buf);
+  const key = (dv.getUint8(1) & 1) === 1;
+  if (!video.decoder || video.decoder.state === "closed" || video.ws !== ws) newDecoder(ws);
+  if (video.waitingKey && !key) {
+    // Can't decode a delta frame without the keyframe before it: skip it and ask for one.
+    ackOn(ws);
+    if (!video.keyRequested && ws.readyState === WebSocket.OPEN) { ws.send('{"type":"keyframe"}'); video.keyRequested = true; }
+    return;
   }
+  video.waitingKey = false;
+  video.pending++;
+  state.bytes += buf.byteLength;
+  try {
+    video.decoder.decode(new EncodedVideoChunk({
+      type: key ? "key" : "delta", timestamp: (video.ts += 16667), data: new Uint8Array(buf, 8),
+    }));
+  } catch (e) { decoderFailed(e); }
+}
+
+function onVideoFrame(frame) {
+  const w = frame.displayWidth;
+  const h = frame.displayHeight;
+  if (els.canvas.width !== w || els.canvas.height !== h) {
+    els.canvas.width = w;
+    els.canvas.height = h;
+    fitCanvas();
+  }
+  ctx.drawImage(frame, 0, 0, w, h);
+  frame.close();
+  state.updates += 1;
+  state.quality = null;
+  gotFirstPicture();
+  if (video.decoder && !("ondequeue" in video.decoder) && video.pending > 0) { video.pending--; ackOn(video.ws); }
+}
+
+function decoderFailed(e) {
+  console.warn("video decoder error", e);
+  const ws = video.ws;
+  const owed = video.pending;
+  closeDecoder();
+  for (let i = 0; i < owed; i++) ackOn(ws);
+  if (ws && ws.readyState === WebSocket.OPEN) ws.send('{"type":"keyframe"}');
+}
+
+function gotFirstPicture() {
+  if (state.gotPicture) return;
+  state.gotPicture = true;
+  els.waiting.hidden = true;
+  els.canvas.classList.add("appear");
 }
 
 function cssSize() {
@@ -279,7 +378,8 @@ setInterval(() => {
     const kbps = Math.round((state.bytes * 8) / 1000);
     const parts = [fps === 0 ? "idle" : `${fps} fps`, kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mb/s` : `${kbps} kb/s`];
     if (state.rtt != null) parts.push(`${Math.round(state.rtt)} ms`);
-    if (state.quality) parts.push(`q${state.quality}`);
+    if (state.codec === "h264") parts.push("H.264");
+    else if (state.quality) parts.push(`q${state.quality}`);
     els.stats.textContent = parts.join(" · ");
   }
   state.updates = 0;
@@ -449,6 +549,7 @@ function syncPanel() {
   els.maxWidth.value = String(prefs.maxWidth);
   els.showStats.checked = prefs.showStats;
   els.autoFs.checked = prefs.autoFullscreen;
+  els.codec.value = prefs.codec;
 }
 
 function settingsChanged() {
@@ -471,8 +572,21 @@ for (const [el, key] of [[els.quality, "quality"], [els.fps, "fps"], [els.maxWid
   });
   if (el.type === "range") el.addEventListener("change", settingsChanged);
 }
+els.codec.addEventListener("change", () => { prefs.codec = els.codec.value; settingsChanged(); updateCodecHint(); });
 els.showStats.addEventListener("change", () => { prefs.showStats = els.showStats.checked; settingsChanged(); });
 els.autoFs.addEventListener("change", () => { prefs.autoFullscreen = els.autoFs.checked; savePrefs(); });
+
+async function updateCodecHint() {
+  const canDecode = (await codecSupport).includes("h264");
+  let hint = "";
+  if (state.codec === "h264") hint = `Using H.264 with ${state.encoder}.`;
+  else if (prefs.codec === "jpeg") hint = "";
+  else if (!window.isSecureContext) hint = "H.264 needs a secure page: start the host with --https.";
+  else if (!canDecode) hint = "This browser can't decode H.264, so JPEG tiles are used.";
+  else if (!state.h264Available) hint = "The host can't encode H.264 (install PyAV there), so JPEG tiles are used.";
+  els.codecHint.textContent = hint;
+  els.codecHint.hidden = !hint;
+}
 
 function closePanel() { els.panel.hidden = true; els.settingsBtn.setAttribute("aria-expanded", "false"); }
 els.settingsBtn.addEventListener("click", () => {

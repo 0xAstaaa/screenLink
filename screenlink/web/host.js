@@ -100,8 +100,9 @@ function render(st) {
     b.onclick = () => action(`/host/api/kick/${r.id}`).then(refresh).catch(() => {});
     return el("tr", {},
       el("td", { textContent: r.device }), el("td", { textContent: r.peer }),
-      el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.fps }),
-      el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.quality }),
+      el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.codec }),
+      el("td", { textContent: r.fps }),
+      el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.codec.startsWith("H.264") ? "auto" : r.quality }),
       el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, b));
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);

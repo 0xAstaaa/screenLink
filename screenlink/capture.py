@@ -53,7 +53,8 @@ class MssSource(Source):
         sct = getattr(self._local, "sct", None)
         if sct is None:
             import mss
-            sct = mss.mss()
+            # mss 10 renamed the factory to MSS; keep working with older versions
+            sct = mss.MSS() if hasattr(mss, "MSS") else mss.mss()
             self._local.sct = sct
         return sct
 

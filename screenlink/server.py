@@ -5,7 +5,7 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "auth", "pin": "123456", "monitor": 2, "device": "Firefox on Linux"}
   host     -> {"type": "hello", "monitor": {...}, "monitors": [...], "input": bool, "settings": {...}}
            |  {"type": "error", "message": "..."}  (then closes)
-  host     -> binary update (see protocol.py): only the regions that changed
+  host     -> binary update (see protocol.py): JPEG tiles that changed, or one H.264 frame
   receiver -> {"type": "ack"}                         after drawing an update (flow control)
   host     -> {"type": "cursor", "x": 0..1, "y": 0..1, "visible": bool}   (up to 100 Hz)
   receiver -> {"type": "input", "kind": "move"|"down"|"up"|"wheel"|"keydown"|"keyup"|"text", ...}
@@ -13,6 +13,11 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+
+Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
+and may ask for one in settings ("codec": "auto" | "h264" | "jpeg"). The host answers
+with "codec" in hello, and with {"type": "codec", ...} when it changes. A receiver whose
+H.264 decoder lost its place sends {"type": "keyframe"}.
 """
 
 from __future__ import annotations
@@ -35,7 +40,8 @@ from .capture import Monitor, Source
 from .encoder import FrameEncoder
 from .input_control import InputController
 from .pairing import Pairing
-from .protocol import pack
+from .protocol import VideoFrame, pack, pack_video
+from .video import EncoderSpec, H264Encoder
 
 mimetypes.add_type("application/manifest+json", ".webmanifest")
 log = logging.getLogger(__name__)
@@ -59,6 +65,7 @@ class StreamSettings:
     default_monitor: int | None = None  # None = last monitor (usually the virtual one)
     allow_input: bool = False
     adaptive: bool = True
+    codec: str = "auto"   # auto (H.264 when possible) | h264 | jpeg
 
 
 class FlowControl:
@@ -119,6 +126,14 @@ class Session:
     last_change: float = field(default_factory=time.monotonic)
     refined: bool = False
     last_quality_raise: float = field(default_factory=time.monotonic)
+    # video codec
+    client_codecs: frozenset = frozenset({"jpeg"})
+    codec_pref: str = "auto"
+    codec: str = "jpeg"
+    video: H264Encoder | None = None
+    video_sig: int | None = None
+    video_reset: bool = False      # set from the event loop, applied by the encode thread
+    video_label: str = ""
     # stats, refreshed every second
     _count_updates: int = 0
     _count_bytes: int = 0
@@ -136,10 +151,14 @@ class Session:
         if "maxWidth" in data:
             mw = _clamp(data.get("maxWidth"), 0, 7680, 0)
             self.max_width = mw if mw >= 640 else None
+        if data.get("codec") in ("auto", "h264", "jpeg"):
+            self.codec_pref = data["codec"]
         self.force_key = True
+        self.video_reset = True   # new fps/quality/size: start a fresh H.264 stream
 
     def settings_dict(self) -> dict:
-        return {"fps": self.fps, "quality": self.target_quality, "maxWidth": self.max_width or 0}
+        return {"fps": self.fps, "quality": self.target_quality, "maxWidth": self.max_width or 0,
+                "codec": self.codec_pref}
 
     def record(self, nbytes: int) -> None:
         self._count_updates += 1
@@ -163,16 +182,18 @@ class Session:
             "resolution": f"{self.monitor.width}x{self.monitor.height}",
             "fps": round(self.stat_fps, 1), "kbps": round(self.stat_kbps),
             "quality": self.quality, "connectedFor": round(time.time() - self.connected_at),
+            "codec": f"H.264 · {self.video_label}" if self.codec == "h264" else "JPEG tiles",
         }
 
 
 class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
-                 controller: InputController | None = None):
+                 controller: InputController | None = None, video_spec: EncoderSpec | None = None):
         self.source = source
         self.pairing = pairing
         self.settings = settings
         self.controller = controller  # cursor position and (optionally) input
+        self.video_spec = video_spec  # working H.264 encoder, or None for JPEG tiles only
         self.sessions: dict[int, Session] = {}
         self._ids = itertools.count(1)
         self.port: int | None = None
@@ -280,6 +301,9 @@ class ScreenLinkServer:
                           max_width=st.max_width)
         if isinstance(data.get("settings"), dict):
             session.apply_settings(data["settings"])
+        if isinstance(data.get("codecs"), list):
+            session.client_codecs = frozenset(str(c) for c in data["codecs"][:8])
+        session.codec = self._choose_codec(session)
         input_ok = bool(st.allow_input and self.controller)
 
         await ws.send_json({
@@ -288,6 +312,7 @@ class ScreenLinkServer:
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
             "settings": session.settings_dict(),
+            **self._codec_info(session),
         })
         log.info("Receiver #%d %s (%s) connected, showing monitor %d (%dx%d)", session.id,
                  peer, session.device, monitor.index, monitor.width, monitor.height)
@@ -309,6 +334,8 @@ class ScreenLinkServer:
             for t in tasks:
                 t.cancel()
             self.sessions.pop(session.id, None)
+            if session.video is not None:
+                session.video.close()
             log.info("Receiver #%d %s disconnected", session.id, peer)
         return ws
 
@@ -322,14 +349,39 @@ class ScreenLinkServer:
             await s.ws.send_json({"type": "pong", "t": ev.get("t")})
         elif kind == "settings":
             s.apply_settings(ev)
+            await self._renegotiate(s)
+        elif kind == "keyframe":
+            s.force_key = True
         elif kind == "monitor":
             m = await asyncio.to_thread(self._find_monitor, ev.get("index"))
             if m is not None:
                 s.monitor = m
                 s.encoder.reset()
                 s.force_key = True
+                s.video_reset = True
                 await s.ws.send_json({"type": "monitor", "monitor": m.to_dict()})
                 log.info("Receiver #%d switched to monitor %d", s.id, m.index)
+
+    # ---------------------------------------------------------------- codec choice
+    def _choose_codec(self, s: Session) -> str:
+        if self.video_spec is None or self.settings.codec == "jpeg" or s.codec_pref == "jpeg":
+            return "jpeg"
+        return "h264" if "h264" in s.client_codecs else "jpeg"
+
+    def _codec_info(self, s: Session) -> dict:
+        s.video_label = self.video_spec.label if self.video_spec and s.codec == "h264" else ""
+        return {"codec": s.codec, "encoder": s.video_label or "JPEG tiles",
+                "h264Available": self.video_spec is not None and self.settings.codec != "jpeg"}
+
+    async def _renegotiate(self, s: Session, force: str | None = None) -> None:
+        codec = force or self._choose_codec(s)
+        if codec != s.codec:
+            s.codec = codec
+            s.encoder.reset()
+            s.video_reset = True
+            s.force_key = True
+            await s.ws.send_json({"type": "codec", **self._codec_info(s)})
+            log.info("Receiver #%d now uses %s", s.id, s.video_label or "JPEG tiles")
 
     async def _fail(self, ws: web.WebSocketResponse, message: str) -> None:
         await ws.send_json({"type": "error", "message": message})
@@ -340,6 +392,32 @@ class ScreenLinkServer:
         frame = self.source.grab(s.monitor)
         quality = REFINE_QUALITY if refine else s.quality
         return s.encoder.encode(frame, quality, s.max_width, key=key, refine=refine)
+
+    def _produce_video(self, s: Session, key: bool) -> VideoFrame | None:
+        if s.video_reset:
+            s.video_reset = False
+            if s.video is not None:
+                s.video.close()
+                s.video = None
+        frame = self.source.grab(s.monitor)
+        if not key and s.video is not None and frame.signature == s.video_sig:
+            return None
+        h, w = frame.pixels.shape[:2]
+        tw, th = w, h
+        if s.max_width and w > s.max_width:
+            tw, th = s.max_width, max(2, round(h * s.max_width / w))
+        tw, th = tw - tw % 2, th - th % 2
+        if s.video is None or (s.video.width, s.video.height) != (tw, th):
+            if s.video is not None:
+                s.video.close()
+            s.video = H264Encoder(self.video_spec, tw, th, s.fps, s.target_quality)
+            key = True
+        packets = s.video.encode(frame.pixels, frame.mode, force_key=key)
+        s.video_sig = frame.signature
+        data = b"".join(d for d, _ in packets)
+        if not data:
+            return None
+        return VideoFrame(tw, th, any(k for _, k in packets), data)
 
     async def _send_loop(self, s: Session) -> None:
         try:
@@ -357,6 +435,22 @@ class ScreenLinkServer:
 
                 now = time.monotonic()
                 key, s.force_key = s.force_key, False
+
+                if s.codec == "h264":
+                    try:
+                        vf = await asyncio.to_thread(self._produce_video, s, key)
+                    except Exception as exc:  # e.g. a hardware encoder failing mid-stream
+                        log.warning("H.264 failed for receiver #%d (%s); using JPEG tiles.", s.id, exc)
+                        await self._renegotiate(s, force="jpeg")
+                        continue
+                    if vf is not None:
+                        payload = pack_video(vf)
+                        s.flow.sent()
+                        await s.ws.send_bytes(payload)
+                        s.record(len(payload))
+                    await asyncio.sleep(max(0.0, interval - (time.monotonic() - started)))
+                    continue
+
                 refine = (not key and not s.refined and now - s.last_change > REFINE_AFTER
                           and s.quality < REFINE_QUALITY)
                 update = await asyncio.to_thread(self._produce, s, key or refine, refine)
