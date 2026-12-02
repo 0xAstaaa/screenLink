@@ -22,7 +22,7 @@ def _decode(packets):
 
 
 def test_quality_mapping():
-    assert video.crf_for(20) == 40 and video.crf_for(95) == 16
+    assert video.crf_for(20) == 40 and video.crf_for(95) == 18 and video.crf_for(75) == 24
     assert video.crf_for(75) < video.crf_for(50)
     assert video.bitrate_for(1920, 1080, 60, 95) > video.bitrate_for(1920, 1080, 60, 40)
 
