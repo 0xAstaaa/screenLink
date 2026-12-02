@@ -61,3 +61,12 @@ def terminal_qr(data: str) -> str:
     buf = io.StringIO()
     qr.print_ascii(out=buf, invert=True)
     return buf.getvalue()
+
+
+def qr_svg(data: str) -> bytes:
+    """QR code as a standalone SVG (black on white)."""
+    import qrcode
+    import qrcode.image.svg
+
+    img = qrcode.make(data, image_factory=qrcode.image.svg.SvgPathImage, border=2, box_size=10)
+    return img.to_string()

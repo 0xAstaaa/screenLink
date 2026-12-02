@@ -2,12 +2,12 @@
 
 from __future__ import annotations
 
-import io
 import threading
 import time
 import zlib
 from dataclasses import dataclass
 
+import numpy as np
 from PIL import Image, ImageDraw
 
 
@@ -23,41 +23,23 @@ class Monitor:
         return {"index": self.index, "left": self.left, "top": self.top,
                 "width": self.width, "height": self.height}
 
+    def contains(self, x: int, y: int) -> bool:
+        return self.left <= x < self.left + self.width and self.top <= y < self.top + self.height
+
 
 @dataclass
-class EncodedFrame:
-    jpeg: bytes
-    width: int
-    height: int
-    signature: int
-
-
-def encode_jpeg(img: Image.Image, quality: int, max_width: int | None) -> tuple[bytes, int, int]:
-    if max_width and img.width > max_width:
-        h = round(img.height * max_width / img.width)
-        img = img.resize((max_width, h), Image.Resampling.BILINEAR)
-    buf = io.BytesIO()
-    img.save(buf, format="JPEG", quality=quality, optimize=False, subsampling="4:2:0")
-    return buf.getvalue(), img.width, img.height
+class Frame:
+    pixels: np.ndarray   # (height, width, channels) uint8
+    mode: str            # PIL raw mode of `pixels`: "BGRX" (mss) or "RGB"
+    signature: int       # cheap content hash; equal signature = identical frame
 
 
 class Source:
-    """Base class. grab() returns raw pixels plus a cheap signature for change detection."""
-
     def monitors(self) -> list[Monitor]:
         raise NotImplementedError
 
-    def grab(self, monitor: Monitor) -> tuple[Image.Image, int]:
+    def grab(self, monitor: Monitor) -> Frame:
         raise NotImplementedError
-
-    def grab_encoded(self, monitor: Monitor, last_signature: int | None,
-                     quality: int, max_width: int | None) -> EncodedFrame | None:
-        """Capture and encode, or return None if the screen hasn't changed."""
-        img, sig = self.grab(monitor)
-        if sig == last_signature:
-            return None
-        jpeg, w, h = encode_jpeg(img, quality, max_width)
-        return EncodedFrame(jpeg, w, h, sig)
 
 
 class MssSource(Source):
@@ -80,17 +62,19 @@ class MssSource(Source):
         return [Monitor(i, m["left"], m["top"], m["width"], m["height"])
                 for i, m in enumerate(mons) if i > 0]
 
-    def grab(self, monitor: Monitor) -> tuple[Image.Image, int]:
+    def grab(self, monitor: Monitor) -> Frame:
         shot = self._sct().grab({"left": monitor.left, "top": monitor.top,
                                  "width": monitor.width, "height": monitor.height})
         raw = shot.bgra
-        img = Image.frombytes("RGB", shot.size, raw, "raw", "BGRX")
-        return img, zlib.adler32(raw)
+        w, h = shot.size
+        pixels = np.frombuffer(raw, dtype=np.uint8).reshape(h, w, 4)
+        return Frame(pixels, "BGRX", zlib.adler32(raw))
 
 
 class TestPatternSource(Source):
-    __test__ = False  # not a pytest test class
     """Animated pattern; lets you try the whole pipeline without a real display."""
+
+    __test__ = False  # not a pytest test class
 
     def __init__(self, width: int = 1280, height: int = 720, count: int = 2):
         self._mons = [Monitor(i + 1, i * width, 0, width, height) for i in range(count)]
@@ -98,9 +82,8 @@ class TestPatternSource(Source):
     def monitors(self) -> list[Monitor]:
         return list(self._mons)
 
-    def grab(self, monitor: Monitor) -> tuple[Image.Image, int]:
-        t = time.monotonic()
-        tick = int(t * 30)
+    def grab(self, monitor: Monitor) -> Frame:
+        tick = int(time.monotonic() * 30)
         img = Image.new("RGB", (monitor.width, monitor.height), (24, 28, 38))
         d = ImageDraw.Draw(img)
         for x in range(0, monitor.width, 80):
@@ -115,4 +98,27 @@ class TestPatternSource(Source):
         d.rectangle([x, y, x + size, y + size], fill=(90, 160, 255))
         d.text((24, 24), f"ScreenLink test pattern - monitor {monitor.index}", fill=(230, 230, 230))
         d.text((24, 44), time.strftime("%H:%M:%S") + f"  frame {tick}", fill=(180, 180, 180))
-        return img, hash((monitor.index, tick))
+        return Frame(np.asarray(img), "RGB", hash((monitor.index, tick)))
+
+
+class StaticSource(Source):
+    """A fixed image per monitor (useful for tests); `set_pixels` changes it."""
+
+    __test__ = False
+
+    def __init__(self, width: int = 640, height: int = 360, count: int = 1):
+        self._mons = [Monitor(i + 1, i * width, 0, width, height) for i in range(count)]
+        self._pixels = {m.index: np.full((height, width, 3), 40, np.uint8) for m in self._mons}
+        self._version = 0
+
+    def monitors(self) -> list[Monitor]:
+        return list(self._mons)
+
+    def set_pixels(self, index: int, y0: int, y1: int, x0: int, x1: int, value: int) -> None:
+        arr = self._pixels[index].copy()
+        arr[y0:y1, x0:x1] = value
+        self._pixels[index] = arr
+        self._version += 1
+
+    def grab(self, monitor: Monitor) -> Frame:
+        return Frame(self._pixels[monitor.index], "RGB", hash((monitor.index, self._version)))

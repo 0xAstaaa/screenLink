@@ -2,7 +2,8 @@
 <html lang="en">
 <head>
 <meta charset="utf-8">
-<meta name="viewport" content="width=device-width, initial-scale=1">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#000000">
 <title>ScreenLink</title>
 <link rel="stylesheet" href="/static/style.css">
 </head>
@@ -12,6 +13,7 @@
       <h1>ScreenLink</h1>
       <p class="muted">Enter the PIN shown on the main laptop to use this device as its screen.</p>
       <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="PIN" required>
+      <label class="check"><input id="auto-fs" type="checkbox" checked> Go full screen after connecting</label>
       <button type="submit">Connect</button>
       <p id="login-error" class="error" role="alert"></p>
     </form>
@@ -22,13 +24,51 @@
       <canvas id="screen"></canvas>
       <div id="cursor" hidden></div>
     </div>
+
+    <div id="banner" hidden>Connection lost, reconnecting…</div>
+    <button id="fs-prompt" type="button" hidden>Tap to go full screen</button>
+
     <div id="toolbar">
       <span id="status" class="pill">Connecting…</span>
       <label>Monitor <select id="monitor-select"></select></label>
       <span id="stats" class="muted"></span>
+      <button id="settings-btn" type="button" class="secondary" aria-expanded="false" aria-controls="panel">Settings</button>
       <button id="fullscreen-btn" type="button">Full screen</button>
       <button id="disconnect-btn" type="button" class="secondary">Disconnect</button>
     </div>
+
+    <aside id="panel" class="card" hidden>
+      <h2>Settings</h2>
+      <label>Mode
+        <select id="preset">
+          <option value="smooth">Smooth: fastest, softer picture</option>
+          <option value="balanced">Balanced</option>
+          <option value="sharp">Sharp: best for reading text</option>
+          <option value="custom">Custom</option>
+        </select>
+      </label>
+      <label>Quality <output id="quality-out"></output>
+        <input id="quality" type="range" min="20" max="95" step="5">
+      </label>
+      <label>Max frames per second <output id="fps-out"></output>
+        <input id="fps" type="range" min="10" max="60" step="5">
+      </label>
+      <label>Resolution
+        <select id="max-width">
+          <option value="0">Native</option>
+          <option value="1920">Up to 1920 wide</option>
+          <option value="1280">Up to 1280 wide</option>
+          <option value="960">Up to 960 wide</option>
+        </select>
+      </label>
+      <label class="check"><input id="show-stats" type="checkbox"> Show speed and latency</label>
+      <div id="type-box" hidden>
+        <label for="type-text">Type text on the main laptop</label>
+        <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
+        <button id="type-send" type="button">Send text</button>
+      </div>
+      <p class="muted small">Quality drops automatically on a slow network, and the picture sharpens again when the screen is still.</p>
+    </aside>
   </section>
 
   <script src="/static/app.js"></script>

@@ -5,6 +5,7 @@ from __future__ import annotations
 import argparse
 import logging
 import sys
+import webbrowser
 
 from aiohttp import web
 
@@ -23,8 +24,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--bind", default="0.0.0.0", help="address to listen on (default: all)")
     p.add_argument("--monitor", type=int, default=None,
                    help="monitor to share by default (see --list-monitors; default: last one)")
-    p.add_argument("--fps", type=int, default=30)
-    p.add_argument("--quality", type=int, default=70, help="JPEG quality 1-95")
+    p.add_argument("--fps", type=int, default=60, help="max frames per second (5-60)")
+    p.add_argument("--quality", type=int, default=75, help="JPEG quality 20-95")
+    p.add_argument("--no-adaptive", action="store_true",
+                   help="keep quality fixed instead of lowering it when the network is slow")
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
@@ -32,6 +35,8 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="let receivers control this machine's mouse/keyboard")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
                    help="'test' streams an animated pattern instead of the real screen")
+    p.add_argument("--no-browser", action="store_true",
+                   help="don't open the host dashboard in a browser on start")
     p.add_argument("--list-monitors", action="store_true")
     p.add_argument("-v", "--verbose", action="store_true")
     p.add_argument("--version", action="version", version=f"%(prog)s {__version__}")
@@ -56,11 +61,13 @@ def main(argv=None) -> int:
 
     pairing = Pairing(pin=args.pin)
     settings = StreamSettings(
-        fps=args.fps, quality=max(1, min(95, args.quality)),
+        fps=max(5, min(60, args.fps)), quality=max(20, min(95, args.quality)),
         max_width=args.max_width or None, default_monitor=args.monitor,
-        allow_input=args.allow_input)
+        allow_input=args.allow_input, adaptive=not args.no_adaptive)
     controller = try_create() if args.source == "screen" else None
     server = ScreenLinkServer(source, pairing, settings, controller)
+    server.port = args.port
+    dashboard = f"http://127.0.0.1:{args.port}/host"
 
     url = f"http://{lan_ip()}:{args.port}/#pin={pairing.pin}"
     print()
@@ -71,10 +78,19 @@ def main(argv=None) -> int:
     print(f"     {url}")
     print(f"  PIN: {pairing.pin}")
     print(terminal_qr(url))
+    print(f"  Dashboard (this laptop only): {dashboard}")
     if args.allow_input:
         print("  Input from receivers is ENABLED.")
     print("  Press Ctrl+C to stop.\n")
 
-    web.run_app(server.build_app(), host=args.bind, port=args.port, print=None)
+    app = server.build_app()
+    if not args.no_browser:
+        async def open_dashboard(_app):
+            try:
+                webbrowser.open(dashboard)
+            except Exception:
+                pass
+        app.on_startup.append(open_dashboard)
+    web.run_app(app, host=args.bind, port=args.port, print=None)
     return 0
 

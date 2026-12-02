@@ -1,46 +1,73 @@
 """HTTP + WebSocket server that streams a monitor to paired receivers.
 
-Protocol (one WebSocket per receiver, at /ws):
-  receiver -> {"type": "auth", "pin": "123456", "monitor": 2}
-  host     -> {"type": "hello", "monitor": {...}, "monitors": [...], "input": bool}
+Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
+
+  receiver -> {"type": "auth", "pin": "123456", "monitor": 2, "device": "Firefox on Linux"}
+  host     -> {"type": "hello", "monitor": {...}, "monitors": [...], "input": bool, "settings": {...}}
            |  {"type": "error", "message": "..."}  (then closes)
-  host     -> binary message = one JPEG frame
-  receiver -> {"type": "ack"}            after drawing a frame (flow control)
-  host     -> {"type": "cursor", "x": 0..1, "y": 0..1, "visible": bool}
-  receiver -> {"type": "input", "kind": "move"|"down"|"up"|"wheel"|"keydown"|"keyup", ...}
+  host     -> binary update (see protocol.py): only the regions that changed
+  receiver -> {"type": "ack"}                         after drawing an update (flow control)
+  host     -> {"type": "cursor", "x": 0..1, "y": 0..1, "visible": bool}   (up to 100 Hz)
+  receiver -> {"type": "input", "kind": "move"|"down"|"up"|"wheel"|"keydown"|"keyup"|"text", ...}
+  receiver -> {"type": "settings", "fps": 60, "quality": 75, "maxWidth": 1920}
+  receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
+  host     -> {"type": "monitor", "monitor": {...}}
+  receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import json
 import logging
 import time
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 
 from aiohttp import WSMsgType, web
 
 from .capture import Monitor, Source
+from .encoder import FrameEncoder
 from .input_control import InputController
 from .pairing import Pairing
+from .protocol import pack
 
 log = logging.getLogger(__name__)
 WEB_DIR = Path(__file__).parent / "web"
 
-MAX_IN_FLIGHT = 2          # frames sent but not yet drawn by the receiver
+MAX_IN_FLIGHT = 2          # updates sent but not yet drawn by the receiver
 AUTH_TIMEOUT = 30.0
+CURSOR_HZ = 100
+REFINE_AFTER = 0.35        # seconds of stillness before sending a sharp frame
+REFINE_QUALITY = 90
+MIN_QUALITY = 30
+FPS_RANGE = (5, 60)
+QUALITY_RANGE = (20, 95)
+
+
+@dataclass
+class StreamSettings:
+    fps: int = 60
+    quality: int = 75
+    max_width: int | None = 1920
+    default_monitor: int | None = None  # None = last monitor (usually the virtual one)
+    allow_input: bool = False
+    adaptive: bool = True
 
 
 class FlowControl:
-    """Limits how many frames can be on the wire before the receiver draws them.
+    """Limits how many updates can be on the wire before the receiver draws them.
 
-    Keeps latency low: on a slow link we skip frames instead of queueing them.
+    On a slow link the host waits (and captures a fresher frame) instead of
+    queueing stale frames, so lag never builds up.
     """
 
     def __init__(self, limit: int = MAX_IN_FLIGHT):
         self.limit = limit
         self.in_flight = 0
+        self._ready = asyncio.Event()
+        self._ready.set()
 
     @property
     def full(self) -> bool:
@@ -48,18 +75,90 @@ class FlowControl:
 
     def sent(self) -> None:
         self.in_flight += 1
+        if self.full:
+            self._ready.clear()
 
     def acked(self) -> None:
         self.in_flight = max(0, self.in_flight - 1)
+        if not self.full:
+            self._ready.set()
+
+    async def wait(self) -> None:
+        await self._ready.wait()
+
+
+def _clamp(value, lo, hi, default):
+    try:
+        return max(lo, min(hi, int(value)))
+    except (TypeError, ValueError):
+        return default
 
 
 @dataclass
-class StreamSettings:
-    fps: int = 30
-    quality: int = 70
-    max_width: int | None = 1920
-    default_monitor: int | None = None  # None = last monitor (usually the virtual one)
-    allow_input: bool = False
+class Session:
+    """State for one connected receiver."""
+
+    id: int
+    ws: web.WebSocketResponse
+    peer: str
+    device: str
+    monitor: Monitor
+    fps: int
+    target_quality: int
+    max_width: int | None
+    connected_at: float = field(default_factory=time.time)
+    encoder: FrameEncoder = field(default_factory=FrameEncoder)
+    flow: FlowControl = field(default_factory=FlowControl)
+    quality: int = 0
+    force_key: bool = True
+    last_change: float = field(default_factory=time.monotonic)
+    refined: bool = False
+    last_quality_raise: float = field(default_factory=time.monotonic)
+    # stats, refreshed every second
+    _count_updates: int = 0
+    _count_bytes: int = 0
+    _stats_since: float = field(default_factory=time.monotonic)
+    stat_fps: float = 0.0
+    stat_kbps: float = 0.0
+
+    def __post_init__(self):
+        self.quality = self.target_quality
+
+    def apply_settings(self, data: dict) -> None:
+        self.fps = _clamp(data.get("fps"), *FPS_RANGE, self.fps)
+        self.target_quality = _clamp(data.get("quality"), *QUALITY_RANGE, self.target_quality)
+        self.quality = self.target_quality  # a user choice applies at once; congestion lowers it again
+        if "maxWidth" in data:
+            mw = _clamp(data.get("maxWidth"), 0, 7680, 0)
+            self.max_width = mw if mw >= 640 else None
+        self.force_key = True
+
+    def settings_dict(self) -> dict:
+        return {"fps": self.fps, "quality": self.target_quality, "maxWidth": self.max_width or 0}
+
+    def record(self, nbytes: int) -> None:
+        self._count_updates += 1
+        self._count_bytes += nbytes
+        self._roll()
+
+    def _roll(self) -> None:
+        now = time.monotonic()
+        if now - self._stats_since >= 1.0:
+            dt = now - self._stats_since
+            self.stat_fps = self._count_updates / dt
+            self.stat_kbps = self._count_bytes * 8 / 1000 / dt
+            self._count_updates = self._count_bytes = 0
+            self._stats_since = now
+
+    def to_dict(self) -> dict:
+        self._roll()
+        return {
+            "id": self.id, "peer": self.peer, "device": self.device,
+            "monitor": self.monitor.index,
+            "resolution": f"{self.monitor.width}x{self.monitor.height}",
+            "fps": round(self.stat_fps, 1), "kbps": round(self.stat_kbps),
+            "quality": self.quality, "connectedFor": round(time.time() - self.connected_at),
+        }
 
 
 class ScreenLinkServer:
@@ -68,15 +167,20 @@ class ScreenLinkServer:
         self.source = source
         self.pairing = pairing
         self.settings = settings
-        self.controller = controller  # used for cursor position and (optionally) input
-        self.clients: set[web.WebSocketResponse] = set()
+        self.controller = controller  # cursor position and (optionally) input
+        self.sessions: dict[int, Session] = {}
+        self._ids = itertools.count(1)
+        self.port: int | None = None
 
     # ---------------------------------------------------------------- app
     def build_app(self) -> web.Application:
+        from .dashboard import add_dashboard_routes
+
         app = web.Application()
         app.router.add_get("/", self._index)
         app.router.add_get("/ws", self._ws)
         app.router.add_static("/static/", WEB_DIR)
+        add_dashboard_routes(app, self)
         app.on_shutdown.append(self._on_shutdown)
         return app
 
@@ -84,18 +188,28 @@ class ScreenLinkServer:
         return web.FileResponse(WEB_DIR / "index.html", headers={"Cache-Control": "no-store"})
 
     async def _on_shutdown(self, app: web.Application) -> None:
-        for ws in list(self.clients):
-            await ws.close(code=1001, message=b"host shutting down")
+        for s in list(self.sessions.values()):
+            await s.ws.close(code=1001, message=b"host shutting down")
 
-    def _pick_monitor(self, requested) -> Monitor | None:
+    def _find_monitor(self, requested) -> Monitor | None:
         mons = self.source.monitors()
         if not mons:
             return None
         wanted = requested if requested is not None else self.settings.default_monitor
         for m in mons:
-            if wanted is not None and m.index == int(wanted):
-                return m
+            try:
+                if wanted is not None and m.index == int(wanted):
+                    return m
+            except (TypeError, ValueError):
+                break
         return mons[-1]
+
+    def kick(self, session_id: int) -> bool:
+        s = self.sessions.get(session_id)
+        if not s:
+            return False
+        asyncio.ensure_future(s.ws.close(code=4000, message=b"disconnected by host"))
+        return True
 
     # ---------------------------------------------------------------- websocket
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
@@ -121,24 +235,34 @@ class ScreenLinkServer:
             await self._fail(ws, "Wrong PIN.")
             return ws
 
-        monitor = await asyncio.to_thread(self._pick_monitor, data.get("monitor"))
+        monitor = await asyncio.to_thread(self._find_monitor, data.get("monitor"))
         if monitor is None:
             await self._fail(ws, "Host has no monitors to share.")
             return ws
 
-        input_ok = bool(self.settings.allow_input and self.controller)
+        st = self.settings
+        session = Session(id=next(self._ids), ws=ws, peer=peer,
+                          device=str(data.get("device", ""))[:60] or "Browser",
+                          monitor=monitor, fps=st.fps, target_quality=st.quality,
+                          max_width=st.max_width)
+        if isinstance(data.get("settings"), dict):
+            session.apply_settings(data["settings"])
+        input_ok = bool(st.allow_input and self.controller)
+
         await ws.send_json({
             "type": "hello",
             "monitor": monitor.to_dict(),
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
+            "settings": session.settings_dict(),
         })
-        log.info("Receiver %s connected, showing monitor %d (%dx%d)",
-                 peer, monitor.index, monitor.width, monitor.height)
+        log.info("Receiver #%d %s (%s) connected, showing monitor %d (%dx%d)", session.id,
+                 peer, session.device, monitor.index, monitor.width, monitor.height)
 
-        self.clients.add(ws)
-        flow = FlowControl()
-        sender = asyncio.create_task(self._send_loop(ws, monitor, flow))
+        self.sessions[session.id] = session
+        tasks = [asyncio.create_task(self._send_loop(session))]
+        if self.controller:
+            tasks.append(asyncio.create_task(self._cursor_loop(session)))
         try:
             async for msg in ws:
                 if msg.type != WSMsgType.TEXT:
@@ -147,69 +271,103 @@ class ScreenLinkServer:
                     ev = json.loads(msg.data)
                 except ValueError:
                     continue
-                if ev.get("type") == "ack":
-                    flow.acked()
-                elif ev.get("type") == "input" and input_ok:
-                    await asyncio.to_thread(self.controller.handle, monitor, ev)
+                await self._handle(session, ev, input_ok)
         finally:
-            sender.cancel()
-            self.clients.discard(ws)
-            log.info("Receiver %s disconnected", peer)
+            for t in tasks:
+                t.cancel()
+            self.sessions.pop(session.id, None)
+            log.info("Receiver #%d %s disconnected", session.id, peer)
         return ws
+
+    async def _handle(self, s: Session, ev: dict, input_ok: bool) -> None:
+        kind = ev.get("type")
+        if kind == "ack":
+            s.flow.acked()
+        elif kind == "input" and input_ok:
+            await asyncio.to_thread(self.controller.handle, s.monitor, ev)
+        elif kind == "ping":
+            await s.ws.send_json({"type": "pong", "t": ev.get("t")})
+        elif kind == "settings":
+            s.apply_settings(ev)
+        elif kind == "monitor":
+            m = await asyncio.to_thread(self._find_monitor, ev.get("index"))
+            if m is not None:
+                s.monitor = m
+                s.encoder.reset()
+                s.force_key = True
+                await s.ws.send_json({"type": "monitor", "monitor": m.to_dict()})
+                log.info("Receiver #%d switched to monitor %d", s.id, m.index)
 
     async def _fail(self, ws: web.WebSocketResponse, message: str) -> None:
         await ws.send_json({"type": "error", "message": message})
         await ws.close()
 
-    async def _send_loop(self, ws: web.WebSocketResponse, monitor: Monitor,
-                         flow: FlowControl) -> None:
-        s = self.settings
-        interval = 1.0 / max(1, s.fps)
-        last_sig = None
-        last_cursor = None
-        last_full = time.monotonic()
+    # ---------------------------------------------------------------- streaming
+    def _produce(self, s: Session, key: bool, refine: bool):
+        frame = self.source.grab(s.monitor)
+        quality = REFINE_QUALITY if refine else s.quality
+        return s.encoder.encode(frame, quality, s.max_width, key=key, refine=refine)
+
+    async def _send_loop(self, s: Session) -> None:
         try:
-            while not ws.closed:
+            while not s.ws.closed:
                 started = time.monotonic()
+                interval = 1.0 / s.fps
 
-                # cursor overlay (capture APIs usually don't include the pointer)
-                cursor = await asyncio.to_thread(self._cursor_on, monitor)
-                if cursor != last_cursor:
-                    last_cursor = cursor
-                    await ws.send_json({"type": "cursor", **cursor})
-
-                # periodically resend even an unchanged screen, in case a frame was lost
-                if started - last_full > 2.0:
-                    last_sig = None
-                if flow.full:
-                    await asyncio.sleep(interval / 4)
+                if s.flow.full:
+                    await s.flow.wait()
+                    # Waited longer than a frame for the receiver: the link is the bottleneck.
+                    if self.settings.adaptive and time.monotonic() - started > interval:
+                        s.quality = max(MIN_QUALITY, s.quality - 5)
+                        s.last_quality_raise = time.monotonic()
                     continue
-                frame = await asyncio.to_thread(
-                    self.source.grab_encoded, monitor, last_sig, s.quality, s.max_width)
-                if frame is not None:
-                    flow.sent()
-                    await ws.send_bytes(frame.jpeg)
-                    last_sig = frame.signature
-                    last_full = started
+
+                now = time.monotonic()
+                key, s.force_key = s.force_key, False
+                refine = (not key and not s.refined and now - s.last_change > REFINE_AFTER
+                          and s.quality < REFINE_QUALITY)
+                update = await asyncio.to_thread(self._produce, s, key or refine, refine)
+
+                if update is not None:
+                    payload = pack(update)
+                    s.flow.sent()
+                    await s.ws.send_bytes(payload)
+                    s.record(len(payload))
+                    if refine:
+                        s.refined = True
+                    else:
+                        s.last_change, s.refined = now, False
+                    if (self.settings.adaptive and s.quality < s.target_quality
+                            and now - s.last_quality_raise > 1.0):
+                        s.quality = min(s.target_quality, s.quality + 5)
+                        s.last_quality_raise = now
 
                 await asyncio.sleep(max(0.0, interval - (time.monotonic() - started)))
         except (ConnectionResetError, asyncio.CancelledError):
             pass
         except Exception:
-            log.exception("Stream to receiver failed")
-            await ws.close()
+            log.exception("Stream to receiver #%d failed", s.id)
+            await s.ws.close()
 
-    def _cursor_on(self, monitor: Monitor) -> dict:
-        if not self.controller:
-            return {"visible": False, "x": 0, "y": 0}
+    async def _cursor_loop(self, s: Session) -> None:
+        """Cursor runs on its own fast loop so the pointer stays smooth even when
+        frames are slow; most capture APIs don't include the pointer anyway."""
+        last = None
         try:
-            x, y = self.controller.cursor_position()
-        except Exception:
-            return {"visible": False, "x": 0, "y": 0}
-        inside = (monitor.left <= x < monitor.left + monitor.width and
-                  monitor.top <= y < monitor.top + monitor.height)
-        return {
-            "visible": inside,
-            "x": round((x - monitor.left) / monitor.width, 4) if inside else 0,
-            "y": round((y - monitor.top) / monitor.height, 4) if inside else 0,
-        }
+            while not s.ws.closed:
+                try:
+                    x, y = self.controller.cursor_position()
+                except Exception:
+                    x, y = -1, -1
+                m = s.monitor
+                if m.contains(x, y):
+                    cur = {"visible": True, "x": round((x - m.left) / m.width, 4),
+                           "y": round((y - m.top) / m.height, 4)}
+                else:
+                    cur = {"visible": False, "x": 0, "y": 0}
+                if cur != last:
+                    last = cur
+                    await s.ws.send_json({"type": "cursor", **cur})
+                await asyncio.sleep(1.0 / CURSOR_HZ)
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass

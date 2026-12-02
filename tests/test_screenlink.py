@@ -1,17 +1,25 @@
 import asyncio
 import io
+from contextlib import asynccontextmanager
 
+import numpy as np
 from aiohttp import ClientSession, WSMsgType
 from aiohttp.test_utils import TestServer
 from PIL import Image
 
-from screenlink.capture import TestPatternSource, encode_jpeg
+from screenlink.capture import Frame, StaticSource, TestPatternSource
+from screenlink.encoder import FrameEncoder, tiles_to_rects
 from screenlink.pairing import Pairing
+from screenlink.protocol import FLAG_KEY, FLAG_REFINE, Rect, Update, pack, unpack
 from screenlink.server import ScreenLinkServer, StreamSettings
 
+PIN = "111111"
 
+
+# ---------------------------------------------------------------- pairing
 def test_pin_is_six_digits():
-    assert len(Pairing().pin) == 6 and Pairing().pin.isdigit()
+    pin = Pairing().pin
+    assert len(pin) == 6 and pin.isdigit()
 
 
 def test_lockout_after_wrong_pins():
@@ -22,42 +30,220 @@ def test_lockout_after_wrong_pins():
     assert p.check("123456", "5.6.7.8")      # other clients unaffected
 
 
-def test_encode_downscales():
-    jpeg, w, h = encode_jpeg(Image.new("RGB", (3840, 2160)), 70, 1920)
-    assert (w, h) == (1920, 1080)
-    assert Image.open(io.BytesIO(jpeg)).size == (1920, 1080)
+# ---------------------------------------------------------------- protocol / encoder
+def test_protocol_roundtrip():
+    u = Update(800, 600, FLAG_KEY, 70, [Rect(0, 0, 10, 10, b"abc"), Rect(64, 128, 5, 5, b"defg")])
+    back = unpack(pack(u))
+    assert back == u
 
 
-async def _session(pin, monitor=None, frames=3):
-    srv = ScreenLinkServer(TestPatternSource(320, 240), Pairing(pin="111111"), StreamSettings(fps=60))
+def test_tiles_merge_into_rectangles():
+    mask = np.zeros((5, 6), bool)
+    mask[1, 1:4] = mask[2, 1:4] = True   # 3x2 block -> one rect
+    mask[4, 5] = True                    # bottom-right edge tile, clipped to the frame
+    assert tiles_to_rects(mask, 64, 350, 300) == [(64, 64, 192, 128), (320, 256, 30, 44)]
+
+
+def _frame(arr, sig):
+    return Frame(arr, "RGB", sig)
+
+
+def test_encoder_sends_only_changed_region():
+    enc = FrameEncoder()
+    a = np.zeros((360, 640, 3), np.uint8)
+    first = enc.encode(_frame(a, 1), 70, None)
+    assert first.is_key and first.rects[0].w == 640
+
+    assert enc.encode(_frame(a, 1), 70, None) is None           # same signature
+    assert enc.encode(_frame(a.copy(), 2), 70, None) is None    # same pixels
+
+    b = a.copy()
+    b[100:110, 200:230] = 255
+    delta = enc.encode(_frame(b, 3), 70, None)
+    assert not delta.is_key
+    assert [(r.x, r.y, r.w, r.h) for r in delta.rects] == [(192, 64, 64, 64)]
+    assert Image.open(io.BytesIO(delta.rects[0].jpeg)).size == (64, 64)
+
+    c = np.full_like(a, 99)  # whole screen changed -> one full frame
+    assert enc.encode(_frame(c, 4), 70, None).is_key
+
+
+def test_encoder_downscales_and_handles_bgrx():
+    enc = FrameEncoder()
+    bgrx = np.zeros((1080, 1920, 4), np.uint8)
+    bgrx[..., 2] = 255  # red in BGRX
+    u = enc.encode(Frame(bgrx, "BGRX", 1), 80, 1280)
+    assert (u.width, u.height) == (1280, 720)
+    r, g, b = Image.open(io.BytesIO(u.rects[0].jpeg)).getpixel((10, 10))
+    assert r > 200 and g < 50 and b < 50
+
+
+# ---------------------------------------------------------------- server
+@asynccontextmanager
+async def running(source=None, **settings):
+    srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
+                           StreamSettings(**{"fps": 60, **settings}))
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
-        async with cs.ws_connect(ts.make_url("/ws")) as ws:
-            await ws.send_json({"type": "auth", "pin": pin, "monitor": monitor})
-            hello = await ws.receive_json(timeout=5)
-            if hello["type"] != "hello":
-                return hello, []
-            got = []
-            while len(got) < frames:
-                msg = await ws.receive(timeout=5)
-                if msg.type == WSMsgType.BINARY:
-                    got.append(Image.open(io.BytesIO(msg.data)).size)
-                    await ws.send_json({"type": "ack"})
-            return hello, got
+        srv.port = ts.port
+        yield srv, ts, cs
 
 
-def test_stream_frames_after_auth():
-    hello, frames = asyncio.run(_session("111111", monitor=1))
-    assert hello["monitor"]["index"] == 1
-    assert len(hello["monitors"]) == 2
-    assert frames == [(320, 240)] * 3
+async def _connect(ts, cs, pin=PIN, **auth):
+    ws = await cs.ws_connect(ts.make_url("/ws"))
+    await ws.send_json({"type": "auth", "pin": pin, **auth})
+    return ws, await ws.receive_json(timeout=5)
+
+
+async def _next_update(ws, ack=True):
+    while True:
+        msg = await ws.receive(timeout=5)
+        if msg.type == WSMsgType.BINARY:
+            if ack:
+                await ws.send_json({"type": "ack"})
+            return unpack(msg.data)
+        assert msg.type == WSMsgType.TEXT
+
+
+async def _next_json(ws, kind):
+    while True:
+        msg = await ws.receive(timeout=5)
+        if msg.type == WSMsgType.BINARY:
+            await ws.send_json({"type": "ack"})
+        elif msg.json()["type"] == kind:
+            return msg.json()
+
+
+def test_stream_after_auth():
+    async def go():
+        async with running() as (_, ts, cs):
+            ws, hello = await _connect(ts, cs, monitor=1)
+            assert hello["type"] == "hello" and hello["monitor"]["index"] == 1
+            assert len(hello["monitors"]) == 2
+            first = await _next_update(ws)
+            assert first.is_key and (first.width, first.height) == (320, 240)
+            nxt = await _next_update(ws)  # the moving box: a partial update
+            assert nxt.area < 320 * 240
+    asyncio.run(go())
 
 
 def test_default_monitor_is_last():
-    hello, _ = asyncio.run(_session("111111", frames=1))
-    assert hello["monitor"]["index"] == 2
+    async def go():
+        async with running() as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["monitor"]["index"] == 2
+    asyncio.run(go())
 
 
 def test_wrong_pin_rejected():
-    reply, frames = asyncio.run(_session("999999"))
-    assert reply == {"type": "error", "message": "Wrong PIN."}
-    assert frames == []
+    async def go():
+        async with running() as (_, ts, cs):
+            ws, reply = await _connect(ts, cs, pin="999999")
+            assert reply == {"type": "error", "message": "Wrong PIN."}
+            assert (await ws.receive(timeout=5)).type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
+    asyncio.run(go())
+
+
+def test_partial_update_and_refine_when_still():
+    async def go():
+        src = StaticSource(640, 360)
+        async with running(src, quality=50) as (_, ts, cs):
+            ws, _ = await _connect(ts, cs)
+            assert (await _next_update(ws)).is_key
+            src.set_pixels(1, 10, 20, 10, 20, 255)
+            delta = await _next_update(ws)
+            assert not delta.is_key and delta.quality == 50
+            assert [(r.x, r.y, r.w, r.h) for r in delta.rects] == [(0, 0, 64, 64)]
+            refine = await _next_update(ws)   # screen is still -> one sharp full frame
+            assert refine.flags & FLAG_REFINE and refine.quality == 90
+    asyncio.run(go())
+
+
+def test_settings_change_quality_and_size():
+    async def go():
+        src = StaticSource(1920, 1080)
+        async with running(src, max_width=None) as (_, ts, cs):
+            ws, hello = await _connect(ts, cs, settings={"quality": 40, "fps": 30})
+            assert hello["settings"] == {"fps": 30, "quality": 40, "maxWidth": 0}
+            first = await _next_update(ws)
+            assert first.quality == 40 and first.width == 1920
+            await ws.send_json({"type": "settings", "quality": 60, "fps": 30, "maxWidth": 960})
+            u = await _next_update(ws)
+            while u.width != 960:
+                u = await _next_update(ws)
+            assert u.is_key and u.height == 540
+    asyncio.run(go())
+
+
+def test_switch_monitor_without_reconnect():
+    async def go():
+        async with running(StaticSource(320, 200, count=2)) as (_, ts, cs):
+            ws, hello = await _connect(ts, cs, monitor=1)
+            await _next_update(ws)
+            await ws.send_json({"type": "monitor", "index": 2})
+            msg = await _next_json(ws, "monitor")
+            assert msg["monitor"]["index"] == 2
+            assert (await _next_update(ws)).is_key
+    asyncio.run(go())
+
+
+def test_ping_pong():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            ws, _ = await _connect(ts, cs)
+            await ws.send_json({"type": "ping", "t": 12.5})
+            assert (await _next_json(ws, "pong"))["t"] == 12.5
+    asyncio.run(go())
+
+
+def test_flow_control_limits_unacked_updates():
+    async def go():
+        async with running() as (_, ts, cs):
+            ws, _ = await _connect(ts, cs)
+            got = 0
+            try:
+                while True:
+                    msg = await ws.receive(timeout=0.5)
+                    got += msg.type == WSMsgType.BINARY
+            except asyncio.TimeoutError:
+                pass
+            assert got == 2  # never more than 2 in flight without acks
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- dashboard
+def test_dashboard_local_only_and_actions_need_header():
+    async def go():
+        async with running(StaticSource()) as (srv, ts, cs):
+            r = await cs.get(ts.make_url("/host/api/state"))
+            assert r.status == 200
+            st = await r.json()
+            assert st["pin"] == PIN and st["url"].endswith(f"#pin={PIN}")
+
+            # DNS-rebinding style request: right IP, foreign Host header
+            r = await cs.get(ts.make_url("/host/api/state"), headers={"Host": "evil.example"})
+            assert r.status == 403
+
+            assert (await cs.post(ts.make_url("/host/api/new-pin"))).status == 403
+            r = await cs.post(ts.make_url("/host/api/new-pin"), headers={"X-ScreenLink": "1"})
+            assert r.status == 200 and srv.pairing.pin != PIN
+
+            r = await cs.get(ts.make_url("/host/qr.svg"))
+            assert r.status == 200 and (await r.text()).startswith("<svg")
+    asyncio.run(go())
+
+
+def test_dashboard_lists_and_kicks_receivers():
+    async def go():
+        async with running(StaticSource()) as (srv, ts, cs):
+            ws, _ = await _connect(ts, cs, device="Firefox on Linux")
+            await _next_update(ws)
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            assert [r["device"] for r in st["receivers"]] == ["Firefox on Linux"]
+            sid = st["receivers"][0]["id"]
+            r = await cs.post(ts.make_url(f"/host/api/kick/{sid}"), headers={"X-ScreenLink": "1"})
+            assert r.status == 200
+            while True:
+                msg = await ws.receive(timeout=5)
+                if msg.type in (WSMsgType.CLOSE, WSMsgType.CLOSED, WSMsgType.CLOSING):
+                    break
+    asyncio.run(go())

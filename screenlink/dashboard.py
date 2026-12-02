@@ -1,0 +1,77 @@
+"""Host dashboard at /host: QR code, PIN and connected receivers.
+
+Only reachable from the host machine itself. We also check the Host header so
+a web page can't read the PIN through DNS rebinding, and require a custom
+header on actions so other sites can't trigger them (that needs CORS, which
+we never allow).
+"""
+
+from __future__ import annotations
+
+from typing import TYPE_CHECKING
+
+from aiohttp import web
+
+from .pairing import Pairing, lan_ip, qr_svg
+
+if TYPE_CHECKING:
+    from .server import ScreenLinkServer
+
+LOCAL_ADDRS = {"127.0.0.1", "::1", "::ffff:127.0.0.1"}
+LOCAL_HOSTNAMES = {"127.0.0.1", "localhost", "::1"}
+ACTION_HEADER = "X-ScreenLink"
+
+
+def _is_local(request: web.Request) -> bool:
+    try:
+        host = request.url.host  # parsed from the Host header
+    except ValueError:
+        return False
+    return request.remote in LOCAL_ADDRS and host in LOCAL_HOSTNAMES
+
+
+def receiver_url(server: ScreenLinkServer) -> str:
+    return f"http://{lan_ip()}:{server.port}/#pin={server.pairing.pin}"
+
+
+def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None:
+    from .server import WEB_DIR
+
+    def guard(handler, action: bool = False):
+        async def wrapped(request: web.Request):
+            if not _is_local(request):
+                raise web.HTTPForbidden(text="The dashboard is only available on the host machine.")
+            if action and request.headers.get(ACTION_HEADER) != "1":
+                raise web.HTTPForbidden(text="Missing header.")
+            return await handler(request)
+        return wrapped
+
+    async def page(request: web.Request):
+        return web.FileResponse(WEB_DIR / "host.html", headers={"Cache-Control": "no-store"})
+
+    async def state(request: web.Request):
+        return web.json_response({
+            "url": receiver_url(server),
+            "pin": server.pairing.pin,
+            "monitors": [m.to_dict() for m in server.source.monitors()],
+            "input": bool(server.settings.allow_input and server.controller),
+            "receivers": [s.to_dict() for s in server.sessions.values()],
+        }, headers={"Cache-Control": "no-store"})
+
+    async def qr(request: web.Request):
+        return web.Response(body=qr_svg(receiver_url(server)), content_type="image/svg+xml",
+                            headers={"Cache-Control": "no-store"})
+
+    async def new_pin(request: web.Request):
+        server.pairing = Pairing()
+        return web.json_response({"pin": server.pairing.pin})
+
+    async def kick(request: web.Request):
+        ok = server.kick(int(request.match_info["sid"]))
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    app.router.add_get("/host", guard(page))
+    app.router.add_get("/host/api/state", guard(state))
+    app.router.add_get("/host/qr.svg", guard(qr))
+    app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))
+    app.router.add_post("/host/api/kick/{sid:\\d+}", guard(kick, action=True))

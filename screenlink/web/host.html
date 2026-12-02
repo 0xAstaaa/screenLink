@@ -1,0 +1,52 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenLink Host</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body class="host">
+  <main class="host-wrap">
+    <header class="host-head">
+      <h1>ScreenLink</h1>
+      <span id="host-status" class="pill">Starting…</span>
+    </header>
+
+    <section class="card pair">
+      <div class="qr-box"><img id="qr" alt="QR code to connect a receiver" width="220" height="220"></div>
+      <div class="pair-info">
+        <h2>Connect another device</h2>
+        <p class="muted">On the other laptop or tablet, scan the QR code or open this link in a browser:</p>
+        <div class="url-row">
+          <code id="url">…</code>
+          <button id="copy-btn" type="button" class="secondary">Copy</button>
+        </div>
+        <p class="muted">Or open the address without the <code>#pin=…</code> part and type the PIN:</p>
+        <div class="pin" id="pin" aria-label="PIN">······</div>
+        <button id="new-pin-btn" type="button" class="secondary">New PIN</button>
+        <p class="muted small">A new PIN stops new connections with the old one. Devices already connected stay connected.</p>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Connected devices <span id="count" class="pill">0</span></h2>
+      <p id="empty" class="muted">No devices connected yet.</p>
+      <div class="table-scroll">
+        <table id="receivers" hidden>
+          <thead><tr><th>Device</th><th>Address</th><th>Monitor</th><th>FPS</th><th>Bandwidth</th><th>Quality</th><th>Connected</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+    </section>
+
+    <section class="card">
+      <h2>Monitors</h2>
+      <ul id="monitors" class="monitors"></ul>
+      <p class="muted small">Want an <em>extended</em> screen? Add a virtual monitor first (see the README), then pick it on the receiver.</p>
+      <p class="muted small">Remote mouse and keyboard: <strong id="input-state">…</strong></p>
+    </section>
+  </main>
+  <script src="/static/host.js"></script>
+</body>
+</html>

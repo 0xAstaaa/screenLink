@@ -65,6 +65,10 @@ class InputController:
                 dx = int(max(-10, min(10, round(float(ev.get("dx", 0)) / 100))))
                 if dx or dy:
                     self.mouse.scroll(dx, dy)
+            elif kind == "text":
+                text = str(ev.get("text", ""))[:2000]
+                if text:
+                    self.keyboard.type(text)
             elif kind in ("keydown", "keyup"):
                 key = self._key(str(ev.get("key", "")))
                 if key is not None:
