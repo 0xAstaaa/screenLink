@@ -1,4 +1,4 @@
-# ScreenLink
+# ScreenLink 
 
 [![CI](https://github.com/0xAstaaa/screenLink/actions/workflows/ci.yml/badge.svg)](https://github.com/0xAstaaa/screenLink/actions/workflows/ci.yml)
 
