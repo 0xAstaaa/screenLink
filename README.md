@@ -26,8 +26,9 @@ python -m screenlink
 It prints a link, a QR code and a 6-digit PIN, and opens the **host dashboard**
 (`http://127.0.0.1:8765/host`) showing the same QR code plus the devices connected.
 
-On the **second laptop**, open the link in a browser (Chrome, Firefox, Edge or Safari) or scan the QR code,
-or open `http://<main-laptop-ip>:8765` and type the PIN. Click **Full screen**. That's it.
+On the **second laptop**, scan the QR code or open the link in a browser (Chrome, Firefox, Edge or Safari).
+Even simpler: type **`http://screenlink.local:8765`** and enter the PIN, with no IP address needed.
+Click **Full screen**. That's it.
 
 Both laptops must be on the same network. On Windows, allow Python through the firewall
 when asked (for private networks).
@@ -42,6 +43,9 @@ when asked (for private networks).
 | `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
 | `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
 | `--no-browser` | Don't open the host dashboard on start |
+| `--https` | Encrypt the connection (self-signed certificate, see below) |
+| `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
+| `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
@@ -63,7 +67,14 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
   frame rate and bandwidth, plus a **Disconnect** button.
 - **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
-- Full screen after connecting, screen kept awake while viewing, works on touch screens.
+- **Touch and zoom:** pinch to zoom and drag to pan on tablets and phones, Ctrl/⌘ + scroll to zoom with a mouse.
+  Tap to click, long-press to right-click.
+- **Identify:** flash each receiver's monitor number on screen, handy when several laptops are connected.
+- **Live monitor map** on the dashboard: your real monitor layout with live thumbnails and who is watching which screen.
+- **Connection bars** in the toolbar show at a glance how good the link is.
+- **No IP addresses:** the host announces itself as `screenlink.local` (mDNS/Bonjour).
+- **Encrypted mode** with `--https`.
+- Full screen after connecting, screen kept awake while viewing, installable as an app on phones and tablets.
 
 ## Making it an *extended* screen (not a mirror)
 
@@ -96,6 +107,7 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
   the host waits and captures a fresher frame instead of queueing old ones, so lag never builds up.
 - The cursor position is sent separately (capture usually leaves out the pointer) and drawn by the receiver.
 - `screenlink/dashboard.py` serves the host dashboard, only to the host machine itself.
+- `screenlink/discovery.py` announces `NAME.local` with mDNS. `screenlink/tls.py` creates the `--https` certificate.
 - `screenlink/input_control.py` replays the receiver's mouse and keyboard events with `pynput`
   (only with `--allow-input`).
 - `screenlink/web/` is the receiver: plain HTML/JS, with nothing to install.
@@ -106,8 +118,12 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 - The PIN in a QR link sits in the URL `#fragment`, which browsers never send to servers or proxies.
 - The host dashboard only answers requests from the host machine itself, with a local `Host` header
   (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.
-- Traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
-  HTTPS/WebRTC is on the roadmap.
+- By default traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
+- With **`--https`**, everything is encrypted. ScreenLink creates a self-signed certificate once and
+  reuses it, so browsers warn the first time ("Your connection is not private"). The host prints the
+  certificate's SHA-256 fingerprint (also shown on the dashboard's 🔒 badge): if it matches what the
+  browser shows, it's safe to continue. HTTPS also unlocks browser features that need a secure page,
+  such as keeping the screen awake.
 
 ## Development
 
@@ -128,8 +144,11 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [x] MVP: JPEG over WebSocket, PIN/QR pairing, cursor overlay, remote input, multiple receivers
 - [x] Changed-region updates, adaptive quality, 100 Hz cursor, host dashboard, receiver settings
 - [ ] H.264 hardware encoding + WebRTC for lower latency and bandwidth
-- [ ] HTTPS with a self-signed certificate and fingerprint shown in the QR
-- [ ] Wayland capture via PipeWire, macOS virtual display
-- [ ] Auto-discovery (mDNS) so receivers find the host without typing an IP
+- [x] HTTPS with a self-signed certificate and fingerprint check (`--https`)
+- [x] Auto-discovery (mDNS): open `screenlink.local` instead of an IP address
+- [x] Touch gestures, zoom/pan, identify monitors, live monitor map, connection bars
 - [x] Single-file executables (PyInstaller, built on release)
+- [ ] Wayland capture via PipeWire, macOS virtual display
+- [ ] Clipboard sync between the laptops
+- [ ] Audio streaming
 - [ ] Tray app
