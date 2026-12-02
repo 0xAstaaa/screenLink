@@ -579,7 +579,7 @@ els.autoFs.addEventListener("change", () => { prefs.autoFullscreen = els.autoFs.
 async function updateCodecHint() {
   const canDecode = (await codecSupport).includes("h264");
   let hint = "";
-  if (state.codec === "h264") hint = `Using H.264 (${state.encoder}).`;
+  if (state.codec === "h264") hint = `Using H.264 with ${state.encoder}.`;
   else if (prefs.codec === "jpeg") hint = "";
   else if (!window.isSecureContext) hint = "H.264 needs a secure page: start the host with --https.";
   else if (!canDecode) hint = "This browser can't decode H.264, so JPEG tiles are used.";
