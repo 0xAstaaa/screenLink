@@ -1,0 +1,36 @@
+<!doctype html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>ScreenLink</title>
+<link rel="stylesheet" href="/static/style.css">
+</head>
+<body>
+  <main id="login" class="card-wrap">
+    <form id="login-form" class="card" autocomplete="off">
+      <h1>ScreenLink</h1>
+      <p class="muted">Enter the PIN shown on the main laptop to use this device as its screen.</p>
+      <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="PIN" required>
+      <button type="submit">Connect</button>
+      <p id="login-error" class="error" role="alert"></p>
+    </form>
+  </main>
+
+  <section id="viewer" hidden>
+    <div id="stage">
+      <canvas id="screen"></canvas>
+      <div id="cursor" hidden></div>
+    </div>
+    <div id="toolbar">
+      <span id="status" class="pill">Connecting…</span>
+      <label>Monitor <select id="monitor-select"></select></label>
+      <span id="stats" class="muted"></span>
+      <button id="fullscreen-btn" type="button">Full screen</button>
+      <button id="disconnect-btn" type="button" class="secondary">Disconnect</button>
+    </div>
+  </section>
+
+  <script src="/static/app.js"></script>
+</body>
+</html>
