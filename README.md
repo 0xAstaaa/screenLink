@@ -23,9 +23,10 @@ pip install -r requirements.txt
 python -m screenlink
 ```
 
-It prints a link like `http://192.168.1.20:8765/#pin=482913`, a QR code and a 6-digit PIN.
+It prints a link, a QR code and a 6-digit PIN, and opens the **host dashboard**
+(`http://127.0.0.1:8765/host`) showing the same QR code plus the devices connected.
 
-On the **second laptop**, open that link in a browser (Chrome, Firefox, Edge or Safari),
+On the **second laptop**, open the link in a browser (Chrome, Firefox, Edge or Safari) or scan the QR code,
 or open `http://<main-laptop-ip>:8765` and type the PIN. Click **Full screen**. That's it.
 
 Both laptops must be on the same network. On Windows, allow Python through the firewall
@@ -38,12 +39,31 @@ when asked (for private networks).
 | `--list-monitors` | Show the monitors the host can share |
 | `--monitor N` | Share monitor N by default (default: the last one, usually the virtual one) |
 | `--allow-input` | Let the second laptop control the mouse and keyboard on its screen |
-| `--fps 30` / `--quality 70` / `--max-width 1920` | Trade smoothness and sharpness for bandwidth |
+| `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
+| `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
+| `--no-browser` | Don't open the host dashboard on start |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
-The receiver can also switch monitors from its toolbar.
 To use **several** laptops, open the link on each one and pick a different monitor.
+
+## Features
+
+- **Fast updates:** only the parts of the screen that changed are sent. Typing uses about 20× less
+  bandwidth than sending whole frames.
+- **Smooth cursor:** the pointer has its own 100 Hz channel, so it glides onto the second screen
+  even while the picture is updating.
+- **Adaptive quality:** on a slow network the picture gets softer instead of lagging behind, and when
+  the screen is still a sharp version is sent automatically.
+- **Receiver settings:** *Smooth*, *Balanced* and *Sharp* modes, or set quality, frame rate and resolution yourself.
+  Choices are remembered per device.
+- **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
+- **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
+  on screen (dimmed) and the receiver reconnects by itself.
+- **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
+  frame rate and bandwidth, plus a **Disconnect** button.
+- **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
+- Full screen after connecting, screen kept awake while viewing, works on touch screens.
 
 ## Making it an *extended* screen (not a mirror)
 
@@ -66,13 +86,16 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 
 ## How it works
 
-- `screenlink/capture.py` grabs the chosen monitor with `mss` and encodes it as JPEG.
-  Unchanged frames are skipped, so a still screen uses almost no bandwidth.
+- `screenlink/capture.py` grabs the chosen monitor with `mss`.
+- `screenlink/encoder.py` compares each frame with the previous one in 64×64 tiles (with numpy),
+  merges the changed tiles into rectangles and JPEG-encodes only those. If most of the screen
+  changed it sends one full frame instead.
+- `screenlink/protocol.py` defines the binary update format: a small header, then the rectangles.
 - `screenlink/server.py` is an `aiohttp` server. Each receiver authenticates with the PIN over
-  a WebSocket, then gets frames. Flow control allows at most 2 frames in flight:
-  on a slow link it drops frames instead of building up lag.
-- The host sends the cursor position separately, and the receiver draws it, because screen
-  capture usually leaves out the pointer.
+  a WebSocket, then gets updates. Flow control allows at most 2 updates in flight: on a slow link
+  the host waits and captures a fresher frame instead of queueing old ones, so lag never builds up.
+- The cursor position is sent separately (capture usually leaves out the pointer) and drawn by the receiver.
+- `screenlink/dashboard.py` serves the host dashboard, only to the host machine itself.
 - `screenlink/input_control.py` replays the receiver's mouse and keyboard events with `pynput`
   (only with `--allow-input`).
 - `screenlink/web/` is the receiver: plain HTML/JS, with nothing to install.
@@ -81,6 +104,8 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 
 - The PIN is random for each run. 5 wrong guesses lock that IP out for 30 seconds.
 - The PIN in a QR link sits in the URL `#fragment`, which browsers never send to servers or proxies.
+- The host dashboard only answers requests from the host machine itself, with a local `Host` header
+  (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.
 - Traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
   HTTPS/WebRTC is on the roadmap.
 
@@ -101,6 +126,7 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 ## Roadmap
 
 - [x] MVP: JPEG over WebSocket, PIN/QR pairing, cursor overlay, remote input, multiple receivers
+- [x] Changed-region updates, adaptive quality, 100 Hz cursor, host dashboard, receiver settings
 - [ ] H.264 hardware encoding + WebRTC for lower latency and bandwidth
 - [ ] HTTPS with a self-signed certificate and fingerprint shown in the QR
 - [ ] Wayland capture via PipeWire, macOS virtual display
