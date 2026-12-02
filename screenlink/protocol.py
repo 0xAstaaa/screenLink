@@ -8,6 +8,11 @@ One WebSocket binary message = one screen update:
 
 `width`/`height` are the full frame size; each rect is a JPEG that the
 receiver draws at (x, y). All integers are little-endian.
+
+H.264 video uses a different first byte (kind 2):
+
+    header  <BBBBHH    kind, flags, reserved, reserved, width, height
+    data               one encoded frame, H.264 Annex B
 """
 
 from __future__ import annotations
@@ -18,7 +23,10 @@ from dataclasses import dataclass
 HEADER = struct.Struct("<BBBBHHH")
 RECT = struct.Struct("<HHHHI")
 
+VIDEO_HEADER = struct.Struct("<BBBBHH")
+
 KIND_UPDATE = 1
+KIND_H264 = 2
 FLAG_KEY = 1      # full frame: receiver may resize its canvas
 FLAG_REFINE = 2   # high-quality resend of a still screen
 
@@ -73,3 +81,23 @@ def unpack(data: bytes) -> Update:
     if offset != len(data):
         raise ValueError("trailing or missing bytes in update")
     return Update(width, height, flags, quality, rects)
+
+
+@dataclass
+class VideoFrame:
+    width: int
+    height: int
+    key: bool
+    data: bytes
+
+
+def pack_video(frame: VideoFrame) -> bytes:
+    flags = FLAG_KEY if frame.key else 0
+    return VIDEO_HEADER.pack(KIND_H264, flags, 0, 0, frame.width, frame.height) + frame.data
+
+
+def unpack_video(data: bytes) -> VideoFrame:
+    kind, flags, _, _, width, height = VIDEO_HEADER.unpack_from(data, 0)
+    if kind != KIND_H264:
+        raise ValueError(f"not a video frame (kind {kind})")
+    return VideoFrame(width, height, bool(flags & FLAG_KEY), data[VIDEO_HEADER.size:])

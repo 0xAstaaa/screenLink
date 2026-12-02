@@ -10,7 +10,17 @@ from PIL import Image
 from screenlink.capture import Frame, StaticSource, TestPatternSource
 from screenlink.encoder import FrameEncoder, tiles_to_rects
 from screenlink.pairing import Pairing
-from screenlink.protocol import FLAG_KEY, FLAG_REFINE, Rect, Update, pack, unpack
+from screenlink.protocol import (
+    FLAG_KEY,
+    FLAG_REFINE,
+    Rect,
+    Update,
+    VideoFrame,
+    pack,
+    pack_video,
+    unpack,
+    unpack_video,
+)
 from screenlink.server import ScreenLinkServer, StreamSettings
 
 PIN = "111111"
@@ -35,6 +45,12 @@ def test_protocol_roundtrip():
     u = Update(800, 600, FLAG_KEY, 70, [Rect(0, 0, 10, 10, b"abc"), Rect(64, 128, 5, 5, b"defg")])
     back = unpack(pack(u))
     assert back == u
+
+
+def test_video_frame_roundtrip():
+    f = VideoFrame(1920, 1080, True, b"\x00\x00\x00\x01\x67abc")
+    packed = pack_video(f)
+    assert packed[0] == 2 and unpack_video(packed) == f
 
 
 def test_tiles_merge_into_rectangles():
