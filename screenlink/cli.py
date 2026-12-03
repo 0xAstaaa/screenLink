@@ -7,13 +7,16 @@ import logging
 import re
 import sys
 import webbrowser
+from pathlib import Path
 
 from aiohttp import web
 
 from . import __version__
 from .capture import MssSource, TestPatternSource
 from .clipboard import MemoryClipboard, detect, install_hint
+from .devices import TrustedDevices
 from .discovery import Advertiser
+from .files import FileStore
 from .input_control import try_create
 from .pairing import Pairing, lan_ip, terminal_qr
 from .server import ScreenLinkServer, StreamSettings
@@ -43,10 +46,19 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="stream this laptop's sound to receivers (they turn it on with the speaker button)")
     p.add_argument("--audio-device", metavar="NAME", default=None,
                    help="record this device instead of the speakers (on macOS: a loopback such as BlackHole)")
+    p.add_argument("--tray", action="store_true",
+                   help="run with an icon in the system tray (PIN, dashboard, pause, quit)")
+    p.add_argument("--files", action="store_true",
+                   help="let receivers send files here, and send files to them from the dashboard")
+    p.add_argument("--downloads", metavar="DIR", default=None,
+                   help="where received files go (default: Downloads/ScreenLink)")
+    p.add_argument("--forget-devices", action="store_true",
+                   help="stop trusting every remembered device (they need the PIN again)")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
-                   help="let receivers control this machine's mouse/keyboard")
+                   help="give every new receiver mouse/keyboard control "
+                        "(otherwise allow devices one by one on the dashboard)")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
                    help="'test' streams an animated pattern instead of the real screen")
     p.add_argument("--https", action="store_true",
@@ -102,8 +114,14 @@ def main(argv=None) -> int:
             audio = AudioHub(ToneSource)
         else:
             audio = AudioHub(lambda: LoopbackSource(args.audio_device))
+    files = FileStore(Path(args.downloads).expanduser() if args.downloads else None) if args.files else None
+    from .tls import config_dir
+    devices = TrustedDevices(config_dir() / "devices.json")
+    if args.forget_devices:
+        devices.clear()
+        print("  Forgot all trusted devices.")
     server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
-                              clipboard=clipboard, audio=audio)
+                              clipboard=clipboard, audio=audio, files=files, devices=devices)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -150,6 +168,8 @@ def main(argv=None) -> int:
             (args.audio_device or "this laptop's speakers")
         codecs = " or ".join({"opus": "Opus", "pcm": "PCM"}[c] for c in audio.codecs())
         print(f"  Sound: streaming {what} ({codecs}) to receivers that switch it on.")
+    if files:
+        print(f"  File transfer is on. Received files go to {files.folder}")
     print("  Press Ctrl+C to stop.\n")
 
     app = server.build_app()
@@ -168,6 +188,33 @@ def main(argv=None) -> int:
             except Exception:
                 pass
         app.on_startup.append(open_dashboard)
+    if args.tray:
+        return _run_with_tray(server, app, args, ssl_context, dashboard)
     web.run_app(app, host=args.bind, port=args.port, ssl_context=ssl_context, print=None)
+    return 0
+
+
+def _run_with_tray(server, app, args, ssl_context, dashboard: str) -> int:
+    import threading
+
+    from .dashboard import receiver_url
+    from .tray import TrayApp, run_server_in_thread
+
+    loop, stop = run_server_in_thread(app, args.bind, args.port, ssl_context)
+    done = threading.Event()
+    tray = TrayApp(server, loop, dashboard, lambda: receiver_url(server), done.set)
+    try:
+        try:
+            print("  ScreenLink is in the system tray. Use its menu to quit.")
+            print(f"  No icon? (GNOME needs the AppIndicator extension.) Use {dashboard} and Ctrl+C here.")
+            tray.run()
+        except RuntimeError as e:
+            print(f"  Tray icon unavailable: {e}. Running in this terminal instead.")
+            while not done.wait(0.5):
+                pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop()
     return 0
 

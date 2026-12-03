@@ -18,8 +18,14 @@
     <form id="login-form" class="card login-card" autocomplete="off">
       <div class="brand"><img src="/static/logo.svg" alt="" width="44" height="44"><h1>ScreenLink</h1></div>
       <p class="muted">Turn this device into an extra screen. Enter the PIN shown on the main laptop.</p>
+      <div id="trusted-row" class="trusted-row" hidden>
+        <span>✓ This device is trusted</span>
+        <button id="trusted-connect" type="button">Connect</button>
+        <button id="trusted-forget" type="button" class="secondary tiny" title="Ask for the PIN next time">Forget</button>
+      </div>
       <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="PIN" required>
       <label class="check"><input id="auto-fs" type="checkbox" checked> Go full screen after connecting</label>
+      <label class="check"><input id="remember" type="checkbox" checked> Remember this device (no PIN next time)</label>
       <button type="submit" id="connect-btn">Connect</button>
       <p id="login-error" class="error" role="alert"></p>
       <p class="muted small">Tip: scanning the QR code on the main laptop logs in automatically.</p>
@@ -40,10 +46,13 @@
       <div class="identify-num" id="identify-num">1</div>
       <p id="identify-text">Monitor 1</p>
     </div>
+    <div id="paused" hidden>⏸ Sharing paused on the main laptop</div>
+    <div id="dropzone" class="overlay-center" hidden><div class="drop-card">⇪<p>Drop to send to the main laptop</p></div></div>
     <div id="banner" hidden>Connection lost, reconnecting…</div>
     <div id="toast" role="status" aria-live="polite" hidden>
       <span id="toast-text"></span>
       <button id="toast-copy" type="button" class="tiny" hidden>Copy</button>
+      <a id="toast-download" class="button tiny" hidden download>Download</a>
     </div>
     <button id="fs-prompt" type="button" hidden>Tap to go full screen</button>
     <button id="zoom-reset" type="button" class="secondary" hidden title="Reset zoom">⤢ <span id="zoom-label">100%</span></button>
@@ -100,10 +109,27 @@
         <input id="volume" type="range" min="0" max="100" step="5">
       </label>
       <label class="check"><input id="show-stats" type="checkbox"> Show speed and latency</label>
+      <label>Shortcuts
+        <select id="key-map">
+          <option value="auto">Auto: swap ⌘ and Ctrl between Mac and PC</option>
+          <option value="swap">Always swap ⌘ and Ctrl</option>
+          <option value="off">Send keys as they are</option>
+        </select>
+      </label>
+      <p id="key-hint" class="muted small" hidden></p>
+      <div id="control-box" hidden>
+        <button id="request-control" type="button" class="secondary">Ask to control the main laptop</button>
+      </div>
       <div id="type-box" hidden>
         <label for="type-text">Type text on the main laptop</label>
         <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
         <button id="type-send" type="button">Send text</button>
+      </div>
+      <div id="files-box" hidden>
+        <label>Files</label>
+        <button id="files-btn" type="button" class="secondary">Send files to the main laptop…</button>
+        <input id="files-input" type="file" multiple hidden>
+        <p class="muted small">Or drag files onto the screen. Files sent from the main laptop appear here as a download.</p>
       </div>
       <div id="clip-box" hidden>
         <label for="clip-text">Shared clipboard</label>
@@ -120,6 +146,8 @@
           <li><b>Ctrl + scroll</b> (⌘ + scroll on Mac) to zoom with a mouse.</li>
           <li><b>Tap</b> to click, <b>long-press</b> to right-click (when control is on).</li>
           <li><b>F</b> toggles full screen (when control is off).</li>
+          <li>Mac ⇄ PC: <b>⌘C / ⌘V</b> on a Mac become <b>Ctrl+C / Ctrl+V</b> on a Windows or Linux host, and the other way round.</li>
+          <li>In full screen (Chrome, Edge) shortcuts like <b>Alt+Tab</b> go to the main laptop. Hold <b>Esc</b> to leave full screen.</li>
           <li>With clipboard sync on, <b>Ctrl + V</b> pastes this device's clipboard on the main laptop, and text copied there arrives here.</li>
           <li>Quality drops automatically on a slow network, and the picture sharpens when the screen is still.</li>
         </ul>

@@ -5,10 +5,11 @@
 const $ = (id) => document.getElementById(id);
 const els = {
   login: $("login"), form: $("login-form"), pin: $("pin"), loginError: $("login-error"), autoFs: $("auto-fs"),
-  connectBtn: $("connect-btn"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
+  connectBtn: $("connect-btn"), remember: $("remember"),
+  trustedRow: $("trusted-row"), trustedConnect: $("trusted-connect"), trustedForget: $("trusted-forget"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
   status: $("status"), statusText: $("status-text"), signal: $("signal"), stats: $("stats"),
   monitorSelect: $("monitor-select"), fullscreen: $("fullscreen-btn"), disconnect: $("disconnect-btn"),
-  banner: $("banner"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
+  banner: $("banner"), paused: $("paused"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
   identify: $("identify"), identifyNum: $("identify-num"), identifyText: $("identify-text"),
   zoomReset: $("zoom-reset"), zoomLabel: $("zoom-label"), zoomIn: $("zoom-in"), zoomOut: $("zoom-out"),
   zoomOutLabel: $("zoom-out-label"),
@@ -16,8 +17,11 @@ const els = {
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  keyMap: $("key-map"), keyHint: $("key-hint"),
+  controlBox: $("control-box"), requestControl: $("request-control"),
   clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
-  toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"),
+  toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"), toastDownload: $("toast-download"),
+  filesBox: $("files-box"), filesBtn: $("files-btn"), filesInput: $("files-input"), dropzone: $("dropzone"),
 };
 const ctx = els.canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -40,8 +44,12 @@ const codecSupport = (async () => {
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto", sound: false, volume: 80 };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto",
+  sound: false, volume: 80, keyMap: "auto", remember: true };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
+const TOKEN_KEY = "screenlink.token";
+function loadToken() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
+function saveToken(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } }
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }
 function streamSettings() {
   return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth, codec: prefs.codec };
@@ -51,7 +59,7 @@ const state = {
   ws: null, pin: null, monitor: null, inputAllowed: false, wantConnected: false, everConnected: false,
   retryDelay: 400, updates: 0, bytes: 0, rtt: null, quality: null, gotPicture: false,
   cursor: { visible: false, x: 0, y: 0 }, cursorDirty: false, lastLocalMove: -1e9, pointerInside: false,
-  wakeLock: null, drawChain: Promise.resolve(), fromLink: false,
+  wakeLock: null, drawChain: Promise.resolve(), fromLink: false, token: loadToken(),
   view: { s: 1, tx: 0, ty: 0 },
   codec: "jpeg", encoder: "", h264Available: false,
   clipboard: false, hostClip: "", pastePending: null,
@@ -81,8 +89,10 @@ function connect() {
   if (!state.everConnected) setStatus("Connecting…");
 
   ws.onopen = async () => ws.send(JSON.stringify({
-    type: "auth", pin: state.pin, monitor: state.monitor, device: deviceName(), settings: streamSettings(),
+    type: "auth", monitor: state.monitor, device: deviceName(), settings: streamSettings(),
     codecs: await codecSupport,
+    // a trusted device logs in with its token; the PIN (if any) is the fallback
+    token: state.token || undefined, pin: state.pin || "", remember: prefs.remember,
   }));
 
   ws.onmessage = (ev) => {
@@ -106,8 +116,11 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "paused") els.paused.hidden = !msg.paused;
+    else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
-    else if (msg.type === "error") onAuthError(msg.message);
+    else if (msg.type === "file") onFileOffer(msg);
+    else if (msg.type === "error") onAuthError(msg.message, msg.code);
   };
 
   ws.onclose = () => {
@@ -124,29 +137,52 @@ function connect() {
 }
 
 function onHello(msg) {
+  if (msg.token) { state.token = msg.token; saveToken(msg.token); }
   state.retryDelay = 400;
   state.everConnected = true;
-  state.inputAllowed = msg.input;
+  state.canControl = !!msg.canControl;
+  setControl(msg.input);
   state.rtt = null;
-  els.viewer.classList.toggle("input", msg.input);
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
-  els.typeBox.hidden = !msg.input;
+  els.paused.hidden = !msg.paused;
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;
+  state.filesKey = msg.files ? msg.key : null;
+  els.filesBox.hidden = !msg.files;
   setCodec(msg);
   audio.hostCodecs = msg.audio || [];
   els.soundBtn.hidden = !audio.hostCodecs.length;
   els.volumeRow.hidden = !audio.hostCodecs.length;
   if (audio.on) requestAudio();                    // reconnected: ask for sound again
   else if (prefs.sound && audio.hostCodecs.length) armSoundOnGesture();
+  state.hostOs = msg.hostOs || null;
+  updateSwap();
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
   showViewer();
   els.waiting.hidden = state.gotPicture;
-  setStatus(msg.input ? "Connected · control on" : "Connected", "ok");
+  setStatus(connectedText(), "ok");
   requestWakeLock();
   if (state.fromLink && prefs.autoFullscreen && !document.fullscreenElement) els.fsPrompt.hidden = false;
+}
+
+function connectedText() { return state.inputAllowed ? "Connected · control on" : "Connected"; }
+
+function setControl(allowed) {
+  state.inputAllowed = !!allowed;
+  state.controlAsked = false;
+  els.viewer.classList.toggle("input", state.inputAllowed);
+  els.typeBox.hidden = !state.inputAllowed;
+  els.controlBox.hidden = state.inputAllowed || !state.canControl;
+  els.requestControl.disabled = false;
+  els.requestControl.textContent = "Ask to control the main laptop";
+}
+
+function onControl(allowed) {
+  setControl(allowed);
+  if (state.everConnected) setStatus(connectedText(), "ok");
+  showToast(allowed ? "You can now control the main laptop" : "The main laptop took back control");
 }
 
 function setCodec(msg) {
@@ -162,7 +198,8 @@ function setMonitor(index) {
   els.monitorSelect.value = String(index);
 }
 
-function onAuthError(message) {
+function onAuthError(message, code) {
+  if (code === "untrusted") { state.token = null; saveToken(null); }
   state.wantConnected = false;
   if (state.ws) state.ws.close();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -541,15 +578,66 @@ for (const type of ["keydown", "keyup"]) {
       return;
     }
     e.preventDefault();
-    sendInput({ kind: type, key: e.key });
+    sendKey(type, e.key);
   });
 }
+
+// ------------------------------------------------------------------ keyboard mapping
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const down = new Set();    // keys we told the host are held
+const withMeta = new Set(); // keys pressed while ⌘ was held (macOS never sends their keyup)
+
+// ⌘ on a Mac does what Ctrl does on Windows/Linux, so translate between them.
+function mapKey(key) {
+  if (!state.swapCmd) return key;
+  if (IS_MAC && key === "Meta") return "Control";
+  if (!IS_MAC && key === "Control") return "Meta";
+  return key;
+}
+
+function sendKey(kind, key) {
+  const mapped = mapKey(key);
+  if (kind === "keydown") {
+    down.add(mapped);
+    if (IS_MAC && key !== "Meta" && down.has(mapKey("Meta"))) withMeta.add(mapped);
+  } else {
+    down.delete(mapped);
+    if (IS_MAC && key === "Meta") {  // release what macOS will never report as released
+      for (const k of withMeta) if (down.delete(k)) sendInput({ kind: "keyup", key: k });
+      withMeta.clear();
+    }
+  }
+  sendInput({ kind, key: mapped });
+}
+
+function releaseAllKeys() {
+  for (const k of down) sendInput({ kind: "keyup", key: k });
+  down.clear();
+  withMeta.clear();
+}
+window.addEventListener("blur", releaseAllKeys);  // no stuck Ctrl/Alt after switching windows
+
+function updateSwap() {
+  const differ = state.hostOs && (state.hostOs === "mac") !== IS_MAC;
+  state.swapCmd = prefs.keyMap === "swap" || (prefs.keyMap === "auto" && !!differ);
+  const hint = !state.hostOs ? "" : state.swapCmd
+    ? (IS_MAC ? "⌘ is sent as Ctrl, so ⌘C / ⌘V / ⌘Z work as usual." : "Ctrl is sent as ⌘, so Ctrl+C / Ctrl+V work as usual.")
+    : "Keys are sent as they are.";
+  els.keyHint.textContent = hint;
+  els.keyHint.hidden = !hint;
+}
+
+// In full screen, Chrome/Edge can capture system shortcuts (Alt+Tab, Win key, Esc) for the host.
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement && state.inputAllowed) navigator.keyboard?.lock?.().catch(() => {});
+  else navigator.keyboard?.unlock?.();
+});
 
 function finishPaste(key) {
   if (state.pastePending == null) return;
   clearTimeout(state.pastePending);
   state.pastePending = null;
-  sendInput({ kind: "keydown", key });
+  sendKey("keydown", key);
 }
 
 window.addEventListener("paste", (e) => {
@@ -597,11 +685,71 @@ let toastTimer;
 function showToast(text, offerCopy = false) {
   els.toastText.textContent = text;
   els.toastCopy.hidden = !offerCopy;
+  els.toastDownload.hidden = true;
   els.toastCopy.textContent = "Copy";
   els.toast.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { els.toast.hidden = true; }, offerCopy ? 8000 : 2500);
 }
+
+// ------------------------------------------------------------------ files
+function fmtSize(n) {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB`
+    : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
+}
+
+function onFileOffer(f) {
+  showToast(`Main laptop sent ${f.name} (${fmtSize(f.size)})`);
+  els.toastDownload.href = `/api/files/${encodeURIComponent(f.id)}?key=${encodeURIComponent(state.filesKey)}`;
+  els.toastDownload.download = f.name;
+  els.toastDownload.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 30000);
+}
+els.toastDownload.addEventListener("click", () => {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 800);
+});
+
+function uploadOne(file, index, total) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const label = total > 1 ? `${file.name} (${index + 1}/${total})` : file.name;
+    xhr.open("POST", `/api/upload?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("X-ScreenLink-Key", state.filesKey);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) showToast(`Sending ${label}… ${Math.round((e.loaded / e.total) * 100)}%`);
+    };
+    xhr.onload = () => resolve(xhr.status === 200);
+    xhr.onerror = () => resolve(false);
+    showToast(`Sending ${label}…`);
+    xhr.send(file);
+  });
+}
+
+async function sendFiles(list) {
+  const files = [...list].filter((f) => f.size > 0 || f.type);  // skip dropped folders
+  if (!state.filesKey || !files.length) return;
+  let ok = 0;
+  for (const [i, f] of files.entries()) if (await uploadOne(f, i, files.length)) ok++;
+  showToast(ok === files.length ? `Sent ${ok === 1 ? files[0].name : `${ok} files`} to the main laptop`
+    : `${files.length - ok} of ${files.length} files could not be sent`);
+}
+
+els.filesBtn.addEventListener("click", () => els.filesInput.click());
+els.filesInput.addEventListener("change", () => { sendFiles(els.filesInput.files); els.filesInput.value = ""; });
+let dragDepth = 0;
+const hasFiles = (e) => state.filesKey && !els.viewer.hidden && [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", (e) => { if (hasFiles(e)) { dragDepth++; els.dropzone.hidden = false; } });
+window.addEventListener("dragleave", () => { if (dragDepth && --dragDepth === 0) els.dropzone.hidden = true; });
+window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropzone.hidden = true;
+  sendFiles(e.dataTransfer.files);
+});
 
 els.toastCopy.addEventListener("click", async () => {
   const ok = await copyLocal(state.hostClip);
@@ -616,6 +764,12 @@ els.clipCopy.addEventListener("click", async () => {
   setTimeout(() => (els.clipCopy.textContent = "Copy to this device"), 1500);
 });
 els.clipSend.addEventListener("click", () => sendClipboard(els.clipText.value));
+
+els.requestControl.addEventListener("click", () => {
+  send({ type: "request-control" });
+  els.requestControl.disabled = true;
+  els.requestControl.textContent = "Asked: allow it on the main laptop's dashboard";
+});
 
 els.typeSend.addEventListener("click", () => {
   const text = els.typeText.value;
@@ -645,6 +799,7 @@ function syncPanel() {
   els.autoFs.checked = prefs.autoFullscreen;
   els.codec.value = prefs.codec;
   els.volume.value = prefs.volume; els.volumeOut.textContent = `${prefs.volume}%`;
+  els.keyMap.value = prefs.keyMap;
 }
 
 function settingsChanged() {
@@ -667,6 +822,7 @@ for (const [el, key] of [[els.quality, "quality"], [els.fps, "fps"], [els.maxWid
   });
   if (el.type === "range") el.addEventListener("change", settingsChanged);
 }
+els.keyMap.addEventListener("change", () => { prefs.keyMap = els.keyMap.value; savePrefs(); releaseAllKeys(); updateSwap(); });
 els.codec.addEventListener("change", () => { prefs.codec = els.codec.value; settingsChanged(); updateCodecHint(); });
 els.showStats.addEventListener("change", () => { prefs.showStats = els.showStats.checked; settingsChanged(); });
 els.autoFs.addEventListener("change", () => { prefs.autoFullscreen = els.autoFs.checked; savePrefs(); });
@@ -825,7 +981,9 @@ function showLogin(message) {
   els.loginError.textContent = message || "";
   if (message) { els.form.classList.remove("shake"); void els.form.offsetWidth; els.form.classList.add("shake"); }
   els.pin.value = "";
-  els.pin.focus();
+  els.trustedRow.hidden = !state.token;
+  els.remember.checked = prefs.remember;
+  if (state.token) els.trustedConnect.focus(); else els.pin.focus();
 }
 
 let idleTimer;
@@ -868,6 +1026,13 @@ els.form.addEventListener("submit", (e) => {
   if (prefs.autoFullscreen) { showViewer(); els.waiting.hidden = false; els.viewer.requestFullscreen?.().catch(() => {}); }
   start(pin);
 });
+els.remember.addEventListener("change", () => { prefs.remember = els.remember.checked; savePrefs(); });
+els.trustedConnect.addEventListener("click", () => {
+  state.fromLink = false;
+  if (prefs.autoFullscreen) { showViewer(); els.waiting.hidden = false; els.viewer.requestFullscreen?.().catch(() => {}); }
+  start(null);
+});
+els.trustedForget.addEventListener("click", () => { state.token = null; saveToken(null); showLogin(""); });
 els.monitorSelect.addEventListener("change", () => send({ type: "monitor", index: Number(els.monitorSelect.value) }));
 els.fullscreen.addEventListener("click", toggleFullscreen);
 els.fsPrompt.addEventListener("click", () => { els.fsPrompt.hidden = true; toggleFullscreen(); });
@@ -880,4 +1045,5 @@ syncPanel();
 // browsers never send to the server, so scanning it logs straight in.
 const fromHash = new URLSearchParams(location.hash.slice(1)).get("pin");
 if (fromHash && /^\d{6}$/.test(fromHash)) { state.fromLink = true; start(fromHash); }
+else if (state.token) { state.fromLink = true; start(null); }  // trusted: straight in
 else showLogin("");

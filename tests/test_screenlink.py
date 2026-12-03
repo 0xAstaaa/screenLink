@@ -97,10 +97,11 @@ def test_encoder_downscales_and_handles_bgrx():
 
 # ---------------------------------------------------------------- server
 @asynccontextmanager
-async def running(source=None, video_spec=None, clipboard=None, audio=None, **settings):
+async def running(source=None, video_spec=None, clipboard=None, controller=None, files=None,
+                  audio=None, **settings):
     srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
-                           StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec,
-                           clipboard=clipboard, audio=audio)
+                           StreamSettings(**{"fps": 60, **settings}), controller=controller,
+                           video_spec=video_spec, clipboard=clipboard, files=files, audio=audio)
     srv.clip_poll = 0.05
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
         srv.port = ts.port
@@ -123,20 +124,12 @@ async def _next_update(ws, ack=True):
         assert msg.type == WSMsgType.TEXT
 
 
-async def _next_json(ws, kind):
-    while True:
-        msg = await ws.receive(timeout=5)
-        if msg.type == WSMsgType.BINARY:
-            await ws.send_json({"type": "ack"})
-        elif msg.json()["type"] == kind:
-            return msg.json()
-
-
 def test_stream_after_auth():
     async def go():
         async with running() as (_, ts, cs):
             ws, hello = await _connect(ts, cs, monitor=1)
             assert hello["type"] == "hello" and hello["monitor"]["index"] == 1
+            assert hello["hostOs"] in ("windows", "mac", "linux")
             assert len(hello["monitors"]) == 2
             first = await _next_update(ws)
             assert first.is_key and (first.width, first.height) == (320, 240)
@@ -157,7 +150,7 @@ def test_wrong_pin_rejected():
     async def go():
         async with running() as (_, ts, cs):
             ws, reply = await _connect(ts, cs, pin="999999")
-            assert reply == {"type": "error", "message": "Wrong PIN."}
+            assert reply == {"type": "error", "message": "Wrong PIN.", "code": "pin"}
             assert (await ws.receive(timeout=5)).type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
     asyncio.run(go())
 
@@ -455,4 +448,207 @@ def test_audio_off_by_default():
         async with running(StaticSource()) as (_, ts, cs):
             _, hello = await _connect(ts, cs)
             assert hello["audio"] == []
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- pause and events
+def test_pause_stops_updates_and_resumes_with_keyframe():
+    async def go():
+        src = StaticSource()
+        async with running(src) as (srv, ts, cs):
+            events = []
+            srv.listeners.append(lambda ev, s: events.append((ev, s.device)))
+            ws, hello = await _connect(ts, cs, device="Tab")
+            assert hello["paused"] is False and events == [("connected", "Tab")]
+            await _next_update(ws)
+
+            hdr = {"X-ScreenLink": "1"}
+            await cs.post(ts.make_url("/host/api/pause?on=1"), headers=hdr)
+            assert (await _next_json(ws, "paused"))["paused"] is True
+            src.set_pixels(1, 0, 50, 0, 50, 200)
+            await asyncio.sleep(0.3)
+            while True:  # only already-queued messages may arrive; no new picture
+                try:
+                    msg = await ws.receive(timeout=0.3)
+                except asyncio.TimeoutError:
+                    break
+                assert msg.type != WSMsgType.BINARY or srv.paused is False
+
+            await cs.post(ts.make_url("/host/api/pause?on=0"), headers=hdr)
+            assert (await _next_json(ws, "paused"))["paused"] is False
+            upd = await _next_update(ws)
+            assert upd.flags & FLAG_KEY
+            await ws.close()
+            await asyncio.sleep(0.1)
+            assert events[-1] == ("disconnected", "Tab")
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- file transfer
+def test_safe_names():
+    from screenlink.files import safe_name
+    assert safe_name("../../etc/passwd") == "passwd"
+    assert safe_name("C:\\Windows\\evil.exe") == "evil.exe"
+    assert safe_name('a<b>:"c|?*.txt') == "a_b___c___.txt"
+    assert safe_name("CON.txt") == "file_CON.txt"
+    assert safe_name("...") == "file"
+    assert len(safe_name("x" * 500 + ".pdf")) <= 180 and safe_name("x" * 500 + ".pdf").endswith(".pdf")
+
+
+def test_unique_path(tmp_path):
+    from screenlink.files import unique_path
+    (tmp_path / "a.txt").write_text("1")
+    (tmp_path / "a (2).txt").write_text("2")
+    assert unique_path(tmp_path, "a.txt").name == "a (3).txt"
+    assert unique_path(tmp_path, "b").name == "b"
+
+
+def test_file_transfer_both_ways(tmp_path):
+    from screenlink.files import FileStore
+
+    async def go():
+        store = FileStore(tmp_path / "in")
+        async with running(StaticSource(), files=store) as (_, ts, cs):
+            ws, hello = await _connect(ts, cs, device="Safari on iOS")
+            assert hello["files"] is True
+            key = hello["key"]
+
+            # receiver -> host
+            r = await cs.post(ts.make_url("/api/upload?name=../notes.txt"), data=b"hello host")
+            assert r.status == 403                                  # no key
+            for _ in range(2):
+                r = await cs.post(ts.make_url("/api/upload?name=../notes.txt"), data=b"hello host",
+                                  headers={"X-ScreenLink-Key": key})
+                assert r.status == 200
+            assert sorted(p.name for p in (tmp_path / "in").iterdir()) == ["notes (2).txt", "notes.txt"]
+            assert (tmp_path / "in" / "notes.txt").read_bytes() == b"hello host"
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            assert st["files"]["received"][0]["device"] == "Safari on iOS"
+
+            # host -> receiver
+            sid = st["receivers"][0]["id"]
+            payload = bytes(range(256)) * 1000
+            r = await cs.post(ts.make_url(f"/host/api/send-file/{sid}?name=photo é.jpg"), data=payload,
+                              headers={"X-ScreenLink": "1"})
+            assert r.status == 200
+            offer = await _next_json(ws, "file")
+            assert offer["name"] == "photo é.jpg" and offer["size"] == len(payload)
+            assert (await cs.get(ts.make_url(f"/api/files/{offer['id']}?key=wrong"))).status == 404
+            r = await cs.get(ts.make_url(f"/api/files/{offer['id']}?key={key}"))
+            assert r.status == 200 and await r.read() == payload
+            assert "attachment" in r.headers["Content-Disposition"]
+    asyncio.run(go())
+
+
+def test_files_off_by_default():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["files"] is False and "key" not in hello
+            assert (await cs.post(ts.make_url("/api/upload?name=x"), data=b"x")).status in (404, 405)
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- per-device control
+class FakeController:
+    def __init__(self):
+        self.events = []
+
+    def cursor_position(self):
+        return (10, 10)
+
+    def handle(self, monitor, ev):
+        self.events.append(ev["kind"])
+
+
+def test_control_is_granted_and_revoked_per_device():
+    async def go():
+        ctl = FakeController()
+        async with running(StaticSource(), controller=ctl) as (srv, ts, cs):
+            a, hello = await _connect(ts, cs, device="A")
+            b, _ = await _connect(ts, cs, device="B")
+            assert hello["input"] is False and hello["canControl"] is True
+
+            await a.send_json({"type": "input", "kind": "move", "x": .5, "y": .5})
+            await a.send_json({"type": "request-control"})
+            await a.send_json({"type": "ping", "t": 0})
+            await _next_json(a, "pong")
+            assert ctl.events == []                      # not allowed yet
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            row = next(r for r in st["receivers"] if r["device"] == "A")
+            assert row["controlRequested"] and not row["control"]
+
+            hdr = {"X-ScreenLink": "1"}
+            r = await cs.post(ts.make_url(f"/host/api/control/{row['id']}?allow=1"), headers=hdr)
+            assert r.status == 200
+            assert (await _next_json(a, "control"))["allowed"] is True
+            await a.send_json({"type": "input", "kind": "move", "x": .5, "y": .5})
+            await b.send_json({"type": "input", "kind": "down", "button": 0, "x": .5, "y": .5})
+            for ws in (a, b):
+                await ws.send_json({"type": "ping", "t": 1})
+                await _next_json(ws, "pong")
+            assert ctl.events == ["move"]                # only A, not B
+
+            await cs.post(ts.make_url(f"/host/api/control/{row['id']}?allow=0"), headers=hdr)
+            assert (await _next_json(a, "control"))["allowed"] is False
+            await a.send_json({"type": "input", "kind": "up", "button": 0, "x": .5, "y": .5})
+            await a.send_json({"type": "ping", "t": 2})
+            await _next_json(a, "pong")
+            assert ctl.events == ["move"]
+    asyncio.run(go())
+
+
+def test_allow_input_gives_new_receivers_control():
+    async def go():
+        async with running(StaticSource(), controller=FakeController(), allow_input=True) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["input"] is True
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- trusted devices
+def test_device_store_persists_hashes_only(tmp_path):
+    from screenlink.devices import TrustedDevices
+    path = tmp_path / "devices.json"
+    store = TrustedDevices(path)
+    dev, token = store.issue("Chrome on Linux")
+    assert token not in path.read_text()            # only the hash is on disk
+    again = TrustedDevices(path)
+    assert again.check(token).id == dev.id
+    assert again.check("wrong") is None
+    assert again.forget(dev.id) and again.check(token) is None
+    assert TrustedDevices(path).list() == []
+
+
+def test_trusted_device_reconnects_without_pin():
+    async def go():
+        async with running(StaticSource()) as (srv, ts, cs):
+            ws, hello = await _connect(ts, cs, remember=True, device="Edge on Windows")
+            token = hello["token"]
+            assert hello["trusted"] is True
+            await ws.close()
+
+            srv.pairing = Pairing()                     # a new PIN doesn't matter to trusted devices
+            ws, hello = await _connect(ts, cs, pin="", token=token)
+            assert hello["type"] == "hello" and hello["trusted"] and "token" not in hello
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            dev_id = st["devices"][0]["id"]
+            assert st["devices"][0]["name"] == "Edge on Windows"
+            assert st["receivers"][0]["trusted"] is True
+
+            r = await cs.post(ts.make_url(f"/host/api/forget/{dev_id}"), headers={"X-ScreenLink": "1"})
+            assert r.status == 200
+            while (await ws.receive(timeout=5)).type not in (WSMsgType.CLOSE, WSMsgType.CLOSED,
+                                                             WSMsgType.CLOSING):
+                pass
+            ws, reply = await _connect(ts, cs, pin="", token=token)
+            assert reply["type"] == "error" and reply["code"] == "untrusted"
+    asyncio.run(go())
+
+
+def test_pin_login_without_remember_gets_no_token():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["trusted"] is False and "token" not in hello
     asyncio.run(go())
