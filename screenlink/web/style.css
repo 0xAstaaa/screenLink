@@ -198,3 +198,4 @@ th { color: var(--muted); font-weight: 500; }
   .wide-only { display: none; }
   #panel { top: auto; bottom: 12px; right: 12px; max-height: 70%; }
 }
+button.asking { border-color: #f5c451; color: #f5c451; animation: pulse 1.2s ease-in-out infinite; }
