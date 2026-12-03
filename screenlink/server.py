@@ -13,6 +13,8 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  host     -> {"type": "control", "allowed": bool}   the host granted or took back control
+  receiver -> {"type": "request-control"}            ask the host for control
   both     -> {"type": "clipboard", "text": "..."}   (only with clipboard sync on; see hello)
 
 Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
@@ -138,6 +140,8 @@ class Session:
     video_sig: int | None = None
     video_reset: bool = False      # set from the event loop, applied by the encode thread
     video_label: str = ""
+    control: bool = False            # may this receiver send mouse/keyboard input?
+    control_requested: bool = False
     # stats, refreshed every second
     _count_updates: int = 0
     _count_bytes: int = 0
@@ -187,6 +191,7 @@ class Session:
             "fps": round(self.stat_fps, 1), "kbps": round(self.stat_kbps),
             "quality": self.quality, "connectedFor": round(time.time() - self.connected_at),
             "codec": f"H.264 · {self.video_label}" if self.codec == "h264" else "JPEG tiles",
+            "control": self.control, "controlRequested": self.control_requested,
         }
 
 
@@ -322,6 +327,20 @@ class ScreenLinkServer:
         img.save(buf, format="JPEG", quality=60)
         return buf.getvalue()
 
+    async def set_control(self, session_id: int, allowed: bool) -> bool:
+        """Give or take back mouse/keyboard control for one receiver."""
+        s = self.sessions.get(session_id)
+        if not s or (allowed and not self.controller):
+            return False
+        s.control = allowed
+        s.control_requested = False
+        try:
+            await s.ws.send_json({"type": "control", "allowed": allowed})
+        except (ConnectionError, RuntimeError):
+            pass
+        log.info("Receiver #%d control %s", s.id, "allowed" if allowed else "revoked")
+        return True
+
     def kick(self, session_id: int) -> bool:
         s = self.sessions.get(session_id)
         if not s:
@@ -368,13 +387,15 @@ class ScreenLinkServer:
         if isinstance(data.get("codecs"), list):
             session.client_codecs = frozenset(str(c) for c in data["codecs"][:8])
         session.codec = self._choose_codec(session)
-        input_ok = bool(st.allow_input and self.controller)
+        # --allow-input gives control to every new receiver; the dashboard can change it per device
+        session.control = bool(st.allow_input and self.controller)
 
         await ws.send_json({
             "type": "hello",
             "monitor": monitor.to_dict(),
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
-            "input": input_ok,
+            "input": session.control,
+            "canControl": self.controller is not None,
             "clipboard": self.clipboard is not None,
             "settings": session.settings_dict(),
             **self._codec_info(session),
@@ -394,7 +415,7 @@ class ScreenLinkServer:
                     ev = json.loads(msg.data)
                 except ValueError:
                     continue
-                await self._handle(session, ev, input_ok)
+                await self._handle(session, ev)
         finally:
             for t in tasks:
                 t.cancel()
@@ -404,11 +425,11 @@ class ScreenLinkServer:
             log.info("Receiver #%d %s disconnected", session.id, peer)
         return ws
 
-    async def _handle(self, s: Session, ev: dict, input_ok: bool) -> None:
+    async def _handle(self, s: Session, ev: dict) -> None:
         kind = ev.get("type")
         if kind == "ack":
             s.flow.acked()
-        elif kind == "input" and input_ok:
+        elif kind == "input" and s.control and self.controller:
             await asyncio.to_thread(self.controller.handle, s.monitor, ev)
         elif kind == "ping":
             await s.ws.send_json({"type": "pong", "t": ev.get("t")})
@@ -417,6 +438,10 @@ class ScreenLinkServer:
             await self._renegotiate(s)
         elif kind == "clipboard" and self.clipboard:
             await self._receive_clipboard(s, ev.get("text"))
+        elif kind == "request-control" and self.controller and not s.control:
+            if not s.control_requested:
+                log.info("Receiver #%d (%s) asks for control; allow it on the dashboard", s.id, s.device)
+            s.control_requested = True
         elif kind == "keyframe":
             s.force_key = True
         elif kind == "monitor":
