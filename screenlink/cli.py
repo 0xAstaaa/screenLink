@@ -40,7 +40,7 @@ def parse_args(argv=None) -> argparse.Namespace:
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
     p.add_argument("--webrtc", action="store_true",
-                   help="offer WebRTC (UDP) video: smoother on busy Wi-Fi, needs --https or localhost")
+                   help="offer WebRTC (UDP) video, smoother on busy Wi-Fi (falls back to the WebSocket)")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",

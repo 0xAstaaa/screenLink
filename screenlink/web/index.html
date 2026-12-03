@@ -30,6 +30,7 @@
     <div id="stage">
       <canvas id="screen"></canvas>
       <div id="cursor" hidden></div>
+      <video id="rtc-video" muted playsinline aria-hidden="true"></video>
     </div>
 
     <div id="waiting" class="overlay-center" hidden>
@@ -89,6 +90,12 @@
         </select>
       </label>
       <p id="codec-hint" class="muted small" hidden></p>
+      <label id="transport-row" hidden>Connection
+        <select id="transport">
+          <option value="auto">Auto: WebRTC (UDP), smoother on busy Wi-Fi</option>
+          <option value="ws">WebSocket only</option>
+        </select>
+      </label>
       <div class="zoom-row">
         <span>Zoom</span>
         <button id="zoom-out" type="button" class="secondary tiny" aria-label="Zoom out">−</button>

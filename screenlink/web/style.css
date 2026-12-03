@@ -71,6 +71,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
 
 /* ---------------------------------------------------------------- viewer */
 #viewer { position: fixed; inset: 0; background: #000; }
+#rtc-video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 #stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; }
 #screen { display: block; touch-action: none; transform-origin: 0 0; transition: filter .25s; }
 #screen.appear { animation: appear .35s ease-out; }
