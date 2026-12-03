@@ -39,6 +39,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--webrtc", action="store_true",
+                   help="offer WebRTC (UDP) video: smoother on busy Wi-Fi, needs --https or localhost")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
@@ -91,8 +93,14 @@ def main(argv=None) -> int:
         clipboard = detect() if args.source == "screen" else MemoryClipboard()
         if clipboard is None:
             print(f"  Clipboard sync is unavailable: {install_hint()}.", file=sys.stderr)
+    webrtc = False
+    if args.webrtc:
+        from .webrtc import available as webrtc_available
+        webrtc = webrtc_available()
+        if not webrtc:
+            print("  WebRTC needs aiortc: pip install aiortc", file=sys.stderr)
     server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
-                              clipboard=clipboard)
+                              clipboard=clipboard, webrtc=webrtc)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -134,6 +142,8 @@ def main(argv=None) -> int:
         print("  Input from receivers is ENABLED.")
     if clipboard:
         print(f"  Clipboard sync is on ({clipboard.name}).")
+    if webrtc:
+        print("  WebRTC is on: receivers get the picture over UDP when their browser allows it.")
     print("  Press Ctrl+C to stop.\n")
 
     app = server.build_app()
