@@ -8,7 +8,7 @@ const els = {
   connectBtn: $("connect-btn"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
   status: $("status"), statusText: $("status-text"), signal: $("signal"), stats: $("stats"),
   monitorSelect: $("monitor-select"), fullscreen: $("fullscreen-btn"), disconnect: $("disconnect-btn"),
-  banner: $("banner"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
+  banner: $("banner"), paused: $("paused"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
   identify: $("identify"), identifyNum: $("identify-num"), identifyText: $("identify-text"),
   zoomReset: $("zoom-reset"), zoomLabel: $("zoom-label"), zoomIn: $("zoom-in"), zoomOut: $("zoom-out"),
   zoomOutLabel: $("zoom-out-label"),
@@ -103,6 +103,7 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "paused") els.paused.hidden = !msg.paused;
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
     else if (msg.type === "error") onAuthError(msg.message);
   };
@@ -128,6 +129,7 @@ function onHello(msg) {
   els.viewer.classList.toggle("input", msg.input);
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
+  els.paused.hidden = !msg.paused;
   els.typeBox.hidden = !msg.input;
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;

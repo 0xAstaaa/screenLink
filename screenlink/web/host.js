@@ -76,8 +76,10 @@ function updateChips(receivers) {
 
 // ------------------------------------------------------------------ render
 function render(st) {
-  $("host-status").textContent = "● Live";
-  $("host-status").className = "pill ok";
+  $("host-status").textContent = st.paused ? "⏸ Paused" : "● Live";
+  $("host-status").className = st.paused ? "pill warn" : "pill ok";
+  $("pause-btn").textContent = st.paused ? "▶ Resume sharing" : "⏸ Pause sharing";
+  $("pause-btn").dataset.paused = st.paused ? "1" : "0";
   if (st.url !== lastUrl) {
     lastUrl = st.url;
     $("url").textContent = st.url;
@@ -128,6 +130,7 @@ $("copy-btn").onclick = async () => {
   catch { $("copy-btn").textContent = "Copy failed"; }
   setTimeout(() => ($("copy-btn").textContent = "Copy"), 1500);
 };
+$("pause-btn").onclick = () => action(`/host/api/pause?on=${$("pause-btn").dataset.paused === "1" ? 0 : 1}`).then(refresh).catch(() => {});
 $("new-pin-btn").onclick = () => action("/host/api/new-pin").then(refresh).catch(() => {});
 $("identify-all").onclick = () => action("/host/api/identify").catch(() => {});
 
