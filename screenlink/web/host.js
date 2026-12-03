@@ -111,16 +111,38 @@ function render(st) {
     const b = el("button", { type: "button", className: "secondary tiny", textContent: "Disconnect" });
     b.onclick = () => action(`/host/api/kick/${r.id}`).then(refresh).catch(() => {});
     return el("tr", {},
-      el("td", { textContent: r.device }), el("td", { textContent: r.peer }),
+      el("td", { textContent: r.trusted ? `✓ ${r.device}` : r.device, title: r.trusted ? "Trusted device" : "" }),
+      el("td", { textContent: r.peer }),
       el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.codec }),
       el("td", { textContent: r.fps }),
       el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.codec.startsWith("H.264") ? "auto" : r.quality }),
       el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, controlButton(r, st.canControl)), el("td", {}, b));
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);
+  renderDevices(st.devices || []);
   $("receivers").hidden = rows.length === 0;
   $("empty").hidden = rows.length > 0;
   $("count").textContent = rows.length;
+}
+
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function renderDevices(devices) {
+  const rows = devices.map((d) => {
+    const b = el("button", { type: "button", className: "secondary tiny", textContent: "Forget" });
+    b.onclick = () => { if (confirm(`Forget "${d.name}"? It will need the PIN again.`)) action(`/host/api/forget/${d.id}`).then(refresh).catch(() => {}); };
+    return el("tr", {}, el("td", { textContent: d.name }), el("td", { textContent: fmtWhen(d.created) }),
+      el("td", { textContent: fmtWhen(d.lastSeen) }), el("td", {}, b));
+  });
+  document.querySelector("#devices tbody").replaceChildren(...rows);
+  $("devices").hidden = rows.length === 0;
+  $("dev-empty").hidden = rows.length > 0;
+  $("dev-count").textContent = rows.length;
 }
 
 async function refresh() {

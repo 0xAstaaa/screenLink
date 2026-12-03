@@ -13,6 +13,7 @@ from aiohttp import web
 from . import __version__
 from .capture import MssSource, TestPatternSource
 from .clipboard import MemoryClipboard, detect, install_hint
+from .devices import TrustedDevices
 from .discovery import Advertiser
 from .input_control import try_create
 from .pairing import Pairing, lan_ip, terminal_qr
@@ -39,6 +40,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--forget-devices", action="store_true",
+                   help="stop trusting every remembered device (they need the PIN again)")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
@@ -92,8 +95,13 @@ def main(argv=None) -> int:
         clipboard = detect() if args.source == "screen" else MemoryClipboard()
         if clipboard is None:
             print(f"  Clipboard sync is unavailable: {install_hint()}.", file=sys.stderr)
+    from .tls import config_dir
+    devices = TrustedDevices(config_dir() / "devices.json")
+    if args.forget_devices:
+        devices.clear()
+        print("  Forgot all trusted devices.")
     server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
-                              clipboard=clipboard)
+                              clipboard=clipboard, devices=devices)
     server.port = args.port
     ssl_context = None
     if args.https:

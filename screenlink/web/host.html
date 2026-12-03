@@ -56,6 +56,17 @@
       <p class="muted small">Mouse and keyboard control: <strong id="input-state">…</strong>
         · Clipboard sync: <strong id="clip-state">…</strong></p>
     </section>
+    <section class="card">
+      <h2>Trusted devices <span id="dev-count" class="pill">0</span></h2>
+      <p id="dev-empty" class="muted">None yet. A device that connects with <em>Remember this device</em> ticked can come back without the PIN.</p>
+      <div class="table-scroll">
+        <table id="devices" hidden>
+          <thead><tr><th>Device</th><th>First paired</th><th>Last seen</th><th></th></tr></thead>
+          <tbody></tbody>
+        </table>
+      </div>
+      <p class="muted small">Forgetting a device disconnects it and asks for the PIN again next time. A new PIN doesn't affect trusted devices.</p>
+    </section>
   </main>
   <script src="/static/host.js"></script>
 </body>

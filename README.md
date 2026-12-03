@@ -50,6 +50,7 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--forget-devices` | Stop trusting every remembered device, so they need the PIN again |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
 To use **several** laptops, open the link on each one and pick a different monitor.
@@ -70,6 +71,8 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
 - **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
   on screen (dimmed) and the receiver reconnects by itself.
+- **Trusted devices:** tick *Remember this device* once and that laptop reconnects without the PIN, even after
+  the host restarts. The dashboard lists trusted devices with a **Forget** button.
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
   frame rate and bandwidth, plus a **Disconnect** button.
 - **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
@@ -132,6 +135,9 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 ## Security notes
 
 - The PIN is random for each run. 5 wrong guesses lock that IP out for 30 seconds.
+- A remembered device gets a random 256-bit token. The host stores only its SHA-256 hash (in `devices.json`
+  in the ScreenLink settings folder). **Forget** on the dashboard, or `--forget-devices`, revokes it at once.
+  A wrong token counts as a wrong PIN for the lockout.
 - The PIN in a QR link sits in the URL `#fragment`, which browsers never send to servers or proxies.
 - The host dashboard only answers requests from the host machine itself, with a local `Host` header
   (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.

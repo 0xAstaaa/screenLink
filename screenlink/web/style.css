@@ -67,6 +67,9 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   border: 1px solid var(--border); border-radius: 12px; transition: border-color .2s, box-shadow .2s; }
 #pin:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(91, 140, 255, .2); }
 .shake { animation: shake .4s; }
+.trusted-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid rgba(80, 200, 120, .35); background: rgba(80, 200, 120, .08); }
+.trusted-row span { flex: 1; color: #9be3b4; font-weight: 500; }
 @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 
 /* ---------------------------------------------------------------- viewer */

@@ -148,7 +148,7 @@ def test_wrong_pin_rejected():
     async def go():
         async with running() as (_, ts, cs):
             ws, reply = await _connect(ts, cs, pin="999999")
-            assert reply == {"type": "error", "message": "Wrong PIN."}
+            assert reply == {"type": "error", "message": "Wrong PIN.", "code": "pin"}
             assert (await ws.receive(timeout=5)).type in (WSMsgType.CLOSE, WSMsgType.CLOSED)
     asyncio.run(go())
 
@@ -450,4 +450,52 @@ def test_allow_input_gives_new_receivers_control():
         async with running(StaticSource(), controller=FakeController(), allow_input=True) as (_, ts, cs):
             _, hello = await _connect(ts, cs)
             assert hello["input"] is True
+    asyncio.run(go())
+
+
+# ---------------------------------------------------------------- trusted devices
+def test_device_store_persists_hashes_only(tmp_path):
+    from screenlink.devices import TrustedDevices
+    path = tmp_path / "devices.json"
+    store = TrustedDevices(path)
+    dev, token = store.issue("Chrome on Linux")
+    assert token not in path.read_text()            # only the hash is on disk
+    again = TrustedDevices(path)
+    assert again.check(token).id == dev.id
+    assert again.check("wrong") is None
+    assert again.forget(dev.id) and again.check(token) is None
+    assert TrustedDevices(path).list() == []
+
+
+def test_trusted_device_reconnects_without_pin():
+    async def go():
+        async with running(StaticSource()) as (srv, ts, cs):
+            ws, hello = await _connect(ts, cs, remember=True, device="Edge on Windows")
+            token = hello["token"]
+            assert hello["trusted"] is True
+            await ws.close()
+
+            srv.pairing = Pairing()                     # a new PIN doesn't matter to trusted devices
+            ws, hello = await _connect(ts, cs, pin="", token=token)
+            assert hello["type"] == "hello" and hello["trusted"] and "token" not in hello
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            dev_id = st["devices"][0]["id"]
+            assert st["devices"][0]["name"] == "Edge on Windows"
+            assert st["receivers"][0]["trusted"] is True
+
+            r = await cs.post(ts.make_url(f"/host/api/forget/{dev_id}"), headers={"X-ScreenLink": "1"})
+            assert r.status == 200
+            while (await ws.receive(timeout=5)).type not in (WSMsgType.CLOSE, WSMsgType.CLOSED,
+                                                             WSMsgType.CLOSING):
+                pass
+            ws, reply = await _connect(ts, cs, pin="", token=token)
+            assert reply["type"] == "error" and reply["code"] == "untrusted"
+    asyncio.run(go())
+
+
+def test_pin_login_without_remember_gets_no_token():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["trusted"] is False and "token" not in hello
     asyncio.run(go())

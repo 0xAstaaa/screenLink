@@ -2,9 +2,11 @@
 
 Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
 
-  receiver -> {"type": "auth", "pin": "123456", "monitor": 2, "device": "Firefox on Linux"}
+  receiver -> {"type": "auth", "pin": "123456", "monitor": 2, "device": "Firefox on Linux",
+                "remember": true}                  or "token": "..." instead of the PIN
   host     -> {"type": "hello", "monitor": {...}, "monitors": [...], "input": bool, "settings": {...}}
-           |  {"type": "error", "message": "..."}  (then closes)
+           |  {"type": "error", "message": "...", "code": "pin"|"untrusted"|...}  (then closes)
+  hello also has "trusted": bool and, right after a PIN login with "remember", a new "token".
   host     -> binary update (see protocol.py): JPEG tiles that changed, or one H.264 frame
   receiver -> {"type": "ack"}                         after drawing an update (flow control)
   host     -> {"type": "cursor", "x": 0..1, "y": 0..1, "visible": bool}   (up to 100 Hz)
@@ -42,6 +44,7 @@ from PIL import Image
 from .capture import Monitor, Source
 from .clipboard import MAX_TEXT as MAX_CLIP_TEXT
 from .clipboard import Clipboard
+from .devices import TrustedDevices
 from .encoder import FrameEncoder
 from .input_control import InputController
 from .pairing import Pairing
@@ -142,6 +145,7 @@ class Session:
     video_label: str = ""
     control: bool = False            # may this receiver send mouse/keyboard input?
     control_requested: bool = False
+    device_id: str | None = None   # set when this is a trusted device
     # stats, refreshed every second
     _count_updates: int = 0
     _count_bytes: int = 0
@@ -192,13 +196,14 @@ class Session:
             "quality": self.quality, "connectedFor": round(time.time() - self.connected_at),
             "codec": f"H.264 · {self.video_label}" if self.codec == "h264" else "JPEG tiles",
             "control": self.control, "controlRequested": self.control_requested,
+            "trusted": self.device_id is not None,
         }
 
 
 class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
                  controller: InputController | None = None, video_spec: EncoderSpec | None = None,
-                 clipboard: Clipboard | None = None):
+                 clipboard: Clipboard | None = None, devices: TrustedDevices | None = None):
         self.source = source
         self.pairing = pairing
         self.settings = settings
@@ -211,6 +216,7 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.devices = devices or TrustedDevices()  # in memory unless given a file
         self.clip_poll = CLIP_POLL
         self._clip_text: str | None = None     # last text seen on (or written to) the host clipboard
         self._clip_task: asyncio.Task | None = None
@@ -341,6 +347,14 @@ class ScreenLinkServer:
         log.info("Receiver #%d control %s", s.id, "allowed" if allowed else "revoked")
         return True
 
+    def forget_device(self, device_id: str) -> bool:
+        """Stop trusting a device and disconnect it if it's connected."""
+        found = self.devices.forget(device_id)
+        for s in list(self.sessions.values()):
+            if s.device_id == device_id:
+                asyncio.ensure_future(s.ws.close(code=4001, message=b"device forgotten"))
+        return found
+
     def kick(self, session_id: int) -> bool:
         s = self.sessions.get(session_id)
         if not s:
@@ -365,12 +379,23 @@ class ScreenLinkServer:
             await ws.close()
             return ws
         if self.pairing.is_locked(peer):
-            await self._fail(ws, "Too many wrong PINs. Wait 30 seconds and try again.")
+            await self._fail(ws, "Too many wrong PINs. Wait 30 seconds and try again.", "locked")
             return ws
-        if not self.pairing.check(str(data.get("pin", "")), peer):
-            log.warning("Rejected receiver %s: wrong PIN", peer)
-            await self._fail(ws, "Wrong PIN.")
-            return ws
+        device_name = str(data.get("device", ""))[:60] or "Browser"
+        device = self.devices.check(data["token"]) if data.get("token") else None
+        new_token = None
+        if device is None:
+            pin = str(data.get("pin", ""))
+            if not self.pairing.check(pin, peer):  # a bad token also counts as a failed try
+                if data.get("token") and not pin:
+                    log.warning("Rejected receiver %s: unknown device token", peer)
+                    await self._fail(ws, "This device is no longer trusted. Enter the PIN.", "untrusted")
+                else:
+                    log.warning("Rejected receiver %s: wrong PIN", peer)
+                    await self._fail(ws, "Wrong PIN.", "pin")
+                return ws
+            if data.get("remember"):
+                device, new_token = self.devices.issue(device_name)
 
         monitor = await asyncio.to_thread(self._find_monitor, data.get("monitor"))
         if monitor is None:
@@ -378,10 +403,9 @@ class ScreenLinkServer:
             return ws
 
         st = self.settings
-        session = Session(id=next(self._ids), ws=ws, peer=peer,
-                          device=str(data.get("device", ""))[:60] or "Browser",
+        session = Session(id=next(self._ids), ws=ws, peer=peer, device=device_name,
                           monitor=monitor, fps=st.fps, target_quality=st.quality,
-                          max_width=st.max_width)
+                          max_width=st.max_width, device_id=device.id if device else None)
         if isinstance(data.get("settings"), dict):
             session.apply_settings(data["settings"])
         if isinstance(data.get("codecs"), list):
@@ -397,6 +421,8 @@ class ScreenLinkServer:
             "input": session.control,
             "canControl": self.controller is not None,
             "clipboard": self.clipboard is not None,
+            "trusted": device is not None,
+            **({"token": new_token} if new_token else {}),
             "settings": session.settings_dict(),
             **self._codec_info(session),
         })
@@ -475,8 +501,8 @@ class ScreenLinkServer:
             await s.ws.send_json({"type": "codec", **self._codec_info(s)})
             log.info("Receiver #%d now uses %s", s.id, s.video_label or "JPEG tiles")
 
-    async def _fail(self, ws: web.WebSocketResponse, message: str) -> None:
-        await ws.send_json({"type": "error", "message": message})
+    async def _fail(self, ws: web.WebSocketResponse, message: str, code: str = "error") -> None:
+        await ws.send_json({"type": "error", "message": message, "code": code})
         await ws.close()
 
     # ---------------------------------------------------------------- streaming
