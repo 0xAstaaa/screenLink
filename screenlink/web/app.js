@@ -5,7 +5,8 @@
 const $ = (id) => document.getElementById(id);
 const els = {
   login: $("login"), form: $("login-form"), pin: $("pin"), loginError: $("login-error"), autoFs: $("auto-fs"),
-  connectBtn: $("connect-btn"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
+  connectBtn: $("connect-btn"), remember: $("remember"),
+  trustedRow: $("trusted-row"), trustedConnect: $("trusted-connect"), trustedForget: $("trusted-forget"), viewer: $("viewer"), canvas: $("screen"), cursor: $("cursor"), toolbar: $("toolbar"),
   status: $("status"), statusText: $("status-text"), signal: $("signal"), stats: $("stats"),
   monitorSelect: $("monitor-select"), fullscreen: $("fullscreen-btn"), disconnect: $("disconnect-btn"),
   banner: $("banner"), fsPrompt: $("fs-prompt"), waiting: $("waiting"),
@@ -15,6 +16,7 @@ const els = {
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  controlBox: $("control-box"), requestControl: $("request-control"),
   clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
   toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"), toastDownload: $("toast-download"),
   filesBox: $("files-box"), filesBtn: $("files-btn"), filesInput: $("files-input"), dropzone: $("dropzone"),
@@ -40,8 +42,11 @@ const codecSupport = (async () => {
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto" };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto", remember: true };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
+const TOKEN_KEY = "screenlink.token";
+function loadToken() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
+function saveToken(t) { try { t ? localStorage.setItem(TOKEN_KEY, t) : localStorage.removeItem(TOKEN_KEY); } catch { /* ignore */ } }
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }
 function streamSettings() {
   return { fps: prefs.fps, quality: prefs.quality, maxWidth: prefs.maxWidth, codec: prefs.codec };
@@ -51,7 +56,7 @@ const state = {
   ws: null, pin: null, monitor: null, inputAllowed: false, wantConnected: false, everConnected: false,
   retryDelay: 400, updates: 0, bytes: 0, rtt: null, quality: null, gotPicture: false,
   cursor: { visible: false, x: 0, y: 0 }, cursorDirty: false, lastLocalMove: -1e9, pointerInside: false,
-  wakeLock: null, drawChain: Promise.resolve(), fromLink: false,
+  wakeLock: null, drawChain: Promise.resolve(), fromLink: false, token: loadToken(),
   view: { s: 1, tx: 0, ty: 0 },
   codec: "jpeg", encoder: "", h264Available: false,
   clipboard: false, hostClip: "", pastePending: null,
@@ -81,8 +86,10 @@ function connect() {
   if (!state.everConnected) setStatus("Connecting…");
 
   ws.onopen = async () => ws.send(JSON.stringify({
-    type: "auth", pin: state.pin, monitor: state.monitor, device: deviceName(), settings: streamSettings(),
+    type: "auth", monitor: state.monitor, device: deviceName(), settings: streamSettings(),
     codecs: await codecSupport,
+    // a trusted device logs in with its token; the PIN (if any) is the fallback
+    token: state.token || undefined, pin: state.pin || "", remember: prefs.remember,
   }));
 
   ws.onmessage = (ev) => {
@@ -104,9 +111,10 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
     else if (msg.type === "file") onFileOffer(msg);
-    else if (msg.type === "error") onAuthError(msg.message);
+    else if (msg.type === "error") onAuthError(msg.message, msg.code);
   };
 
   ws.onclose = () => {
@@ -123,14 +131,14 @@ function connect() {
 }
 
 function onHello(msg) {
+  if (msg.token) { state.token = msg.token; saveToken(msg.token); }
   state.retryDelay = 400;
   state.everConnected = true;
-  state.inputAllowed = msg.input;
+  state.canControl = !!msg.canControl;
+  setControl(msg.input);
   state.rtt = null;
-  els.viewer.classList.toggle("input", msg.input);
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
-  els.typeBox.hidden = !msg.input;
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;
   state.filesKey = msg.files ? msg.key : null;
@@ -140,9 +148,27 @@ function onHello(msg) {
   setMonitor(msg.monitor.index);
   showViewer();
   els.waiting.hidden = state.gotPicture;
-  setStatus(msg.input ? "Connected · control on" : "Connected", "ok");
+  setStatus(connectedText(), "ok");
   requestWakeLock();
   if (state.fromLink && prefs.autoFullscreen && !document.fullscreenElement) els.fsPrompt.hidden = false;
+}
+
+function connectedText() { return state.inputAllowed ? "Connected · control on" : "Connected"; }
+
+function setControl(allowed) {
+  state.inputAllowed = !!allowed;
+  state.controlAsked = false;
+  els.viewer.classList.toggle("input", state.inputAllowed);
+  els.typeBox.hidden = !state.inputAllowed;
+  els.controlBox.hidden = state.inputAllowed || !state.canControl;
+  els.requestControl.disabled = false;
+  els.requestControl.textContent = "Ask to control the main laptop";
+}
+
+function onControl(allowed) {
+  setControl(allowed);
+  if (state.everConnected) setStatus(connectedText(), "ok");
+  showToast(allowed ? "You can now control the main laptop" : "The main laptop took back control");
 }
 
 function setCodec(msg) {
@@ -158,7 +184,8 @@ function setMonitor(index) {
   els.monitorSelect.value = String(index);
 }
 
-function onAuthError(message) {
+function onAuthError(message, code) {
+  if (code === "untrusted") { state.token = null; saveToken(null); }
   state.wantConnected = false;
   if (state.ws) state.ws.close();
   if (document.fullscreenElement) document.exitFullscreen().catch(() => {});
@@ -673,6 +700,12 @@ els.clipCopy.addEventListener("click", async () => {
 });
 els.clipSend.addEventListener("click", () => sendClipboard(els.clipText.value));
 
+els.requestControl.addEventListener("click", () => {
+  send({ type: "request-control" });
+  els.requestControl.disabled = true;
+  els.requestControl.textContent = "Asked: allow it on the main laptop's dashboard";
+});
+
 els.typeSend.addEventListener("click", () => {
   const text = els.typeText.value;
   if (text) { sendInput({ kind: "text", text }); els.typeText.value = ""; }
@@ -770,7 +803,9 @@ function showLogin(message) {
   els.loginError.textContent = message || "";
   if (message) { els.form.classList.remove("shake"); void els.form.offsetWidth; els.form.classList.add("shake"); }
   els.pin.value = "";
-  els.pin.focus();
+  els.trustedRow.hidden = !state.token;
+  els.remember.checked = prefs.remember;
+  if (state.token) els.trustedConnect.focus(); else els.pin.focus();
 }
 
 let idleTimer;
@@ -813,6 +848,13 @@ els.form.addEventListener("submit", (e) => {
   if (prefs.autoFullscreen) { showViewer(); els.waiting.hidden = false; els.viewer.requestFullscreen?.().catch(() => {}); }
   start(pin);
 });
+els.remember.addEventListener("change", () => { prefs.remember = els.remember.checked; savePrefs(); });
+els.trustedConnect.addEventListener("click", () => {
+  state.fromLink = false;
+  if (prefs.autoFullscreen) { showViewer(); els.waiting.hidden = false; els.viewer.requestFullscreen?.().catch(() => {}); }
+  start(null);
+});
+els.trustedForget.addEventListener("click", () => { state.token = null; saveToken(null); showLogin(""); });
 els.monitorSelect.addEventListener("change", () => send({ type: "monitor", index: Number(els.monitorSelect.value) }));
 els.fullscreen.addEventListener("click", toggleFullscreen);
 els.fsPrompt.addEventListener("click", () => { els.fsPrompt.hidden = true; toggleFullscreen(); });
@@ -825,4 +867,5 @@ syncPanel();
 // browsers never send to the server, so scanning it logs straight in.
 const fromHash = new URLSearchParams(location.hash.slice(1)).get("pin");
 if (fromHash && /^\d{6}$/.test(fromHash)) { state.fromLink = true; start(fromHash); }
+else if (state.token) { state.fromLink = true; start(null); }  // trusted: straight in
 else showLogin("");

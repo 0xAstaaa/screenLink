@@ -7,6 +7,16 @@ let lastUrl = "";
 let mapKey = "";
 const tiles = new Map(); // monitor index -> { el, img, chips }
 
+function controlButton(r, canControl) {
+  if (!canControl) return "—";
+  const b = el("button", { type: "button", className: r.control ? "tiny" : "secondary tiny" });
+  b.textContent = r.control ? "On · revoke" : r.controlRequested ? "✋ Allow" : "Allow";
+  if (r.controlRequested && !r.control) b.classList.add("asking");
+  b.title = r.control ? "Stop this device controlling the mouse and keyboard" : "Let this device control the mouse and keyboard";
+  b.onclick = () => action(`/host/api/control/${r.id}?allow=${r.control ? 0 : 1}`).then(refresh).catch(() => {});
+  return b;
+}
+
 function fmtKbps(k) { return k >= 1000 ? `${(k / 1000).toFixed(1)} Mb/s` : `${k} kb/s`; }
 function fmtAge(s) {
   if (s < 60) return `${s}s`;
@@ -89,7 +99,8 @@ function render(st) {
   if (st.localName) $("local-name").textContent = st.localName;
   $("https-badge").hidden = !st.https;
   if (st.fingerprint) $("https-badge").title = `Certificate SHA-256:\n${st.fingerprint}`;
-  $("input-state").textContent = st.input ? "allowed" : "off (start with --allow-input to enable)";
+  $("input-state").textContent = !st.canControl ? "not available on this host"
+    : st.input ? "every new device gets it (--allow-input)" : "only devices you allow below";
   $("clip-state").textContent = st.clipboard ? "on" : "off (start with --clipboard to enable)";
 
   const key = JSON.stringify(st.monitors);
@@ -107,14 +118,16 @@ function render(st) {
     }
     actions.append(b);
     return el("tr", {},
-      el("td", { textContent: r.device }), el("td", { textContent: r.peer }),
+      el("td", { textContent: r.trusted ? `✓ ${r.device}` : r.device, title: r.trusted ? "Trusted device" : "" }),
+      el("td", { textContent: r.peer }),
       el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.codec }),
       el("td", { textContent: r.fps }),
       el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.codec.startsWith("H.264") ? "auto" : r.quality }),
-      el("td", { textContent: fmtAge(r.connectedFor) }), actions);
+      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, controlButton(r, st.canControl)), actions);
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);
   renderFiles(st.files);
+  renderDevices(st.devices || []);
   $("receivers").hidden = rows.length === 0;
   $("empty").hidden = rows.length > 0;
   $("count").textContent = rows.length;
@@ -152,6 +165,26 @@ $("send-input").onchange = async () => {
   setTimeout(refresh, 1500);
 };
 $("open-downloads").onclick = () => action("/host/api/open-downloads").catch(() => {});
+
+function fmtWhen(t) {
+  const d = new Date(t * 1000);
+  return d.toDateString() === new Date().toDateString()
+    ? d.toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" })
+    : d.toLocaleDateString([], { day: "numeric", month: "short" });
+}
+
+function renderDevices(devices) {
+  const rows = devices.map((d) => {
+    const b = el("button", { type: "button", className: "secondary tiny", textContent: "Forget" });
+    b.onclick = () => { if (confirm(`Forget "${d.name}"? It will need the PIN again.`)) action(`/host/api/forget/${d.id}`).then(refresh).catch(() => {}); };
+    return el("tr", {}, el("td", { textContent: d.name }), el("td", { textContent: fmtWhen(d.created) }),
+      el("td", { textContent: fmtWhen(d.lastSeen) }), el("td", {}, b));
+  });
+  document.querySelector("#devices tbody").replaceChildren(...rows);
+  $("devices").hidden = rows.length === 0;
+  $("dev-empty").hidden = rows.length > 0;
+  $("dev-count").textContent = rows.length;
+}
 
 async function refresh() {
   try {
