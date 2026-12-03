@@ -211,6 +211,7 @@ th { color: var(--muted); font-weight: 500; }
   .wide-only { display: none; }
   #panel { top: auto; bottom: 12px; right: 12px; max-height: 70%; }
 }
+#sound-btn.on { border-color: var(--accent); color: #cfe0ff; }
 .files-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
 .files-list li { padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
 .files-list strong { color: var(--text); }

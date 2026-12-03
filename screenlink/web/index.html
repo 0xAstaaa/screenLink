@@ -61,6 +61,7 @@
       <span id="status" class="pill"><span id="signal" class="signal" aria-hidden="true"><i></i><i></i><i></i><i></i></span><span id="status-text">Connecting…</span></span>
       <label><span class="wide-only">Monitor</span> <select id="monitor-select" aria-label="Monitor"></select></label>
       <span id="stats" class="muted"></span>
+      <button id="sound-btn" type="button" class="secondary" hidden aria-pressed="false" title="Play the main laptop's sound">🔇 <span class="wide-only">Sound</span></button>
       <button id="settings-btn" type="button" class="secondary" aria-expanded="false" aria-controls="panel">Settings</button>
       <button id="fullscreen-btn" type="button">Full screen</button>
       <button id="disconnect-btn" type="button" class="secondary">Disconnect</button>
@@ -104,6 +105,9 @@
         <output id="zoom-out-label">100%</output>
         <button id="zoom-in" type="button" class="secondary tiny" aria-label="Zoom in">+</button>
       </div>
+      <label id="volume-row" hidden>Volume <output id="volume-out"></output>
+        <input id="volume" type="range" min="0" max="100" step="5">
+      </label>
       <label class="check"><input id="show-stats" type="checkbox"> Show speed and latency</label>
       <label>Shortcuts
         <select id="key-map">

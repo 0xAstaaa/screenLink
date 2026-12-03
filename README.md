@@ -50,6 +50,8 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--audio` | Stream this laptop's sound. Receivers switch it on with the 🔇 button |
+| `--audio-device NAME` | Record a specific device instead of the speakers (needed on macOS, e.g. `"BlackHole 2ch"`) |
 | `--tray` | Run with an icon in the system tray instead of a terminal: PIN, dashboard, copy link, new PIN, pause, quit |
 | `--files` | Send files between the laptops: drag onto the receiver's screen, or **Send file** on the dashboard |
 | `--downloads DIR` | Where received files are saved (default: `Downloads/ScreenLink`) |
@@ -74,6 +76,10 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
 - **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
   on screen (dimmed) and the receiver reconnects by itself.
+- **Sound** (`--audio`): what the main laptop plays comes out of the receiver. Opus (about 100 kb/s) on secure
+  pages, uncompressed PCM otherwise. It's kept about 60 ms behind real time and catches up after hiccups.
+  Windows and Linux record the speakers directly. macOS can't, so install the free
+  [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver and pass `--audio-device "BlackHole 2ch"`.
 - **Tray app** (`--tray`): ScreenLink lives in the system tray (Windows, macOS, Linux) with the PIN, *Open dashboard*,
   *Copy connection link*, *New PIN*, *Pause sharing* and *Quit*, and pops up a notification when a device connects.
 - **Pause sharing** from the tray or the dashboard: receivers keep the last picture with a "paused" badge
@@ -191,5 +197,5 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [x] Single-file executables (PyInstaller, built on release)
 - [ ] Wayland capture via PipeWire, macOS virtual display
 - [x] Clipboard sync between the laptops (text)
-- [ ] Audio streaming
+- [x] Audio streaming
 - [x] Tray app

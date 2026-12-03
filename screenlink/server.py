@@ -15,6 +15,8 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  receiver -> {"type": "audio", "on": bool, "codec": "opus"|"pcm"}   start/stop sound (see audio.py)
+  host     -> binary audio packets (kind 3, see protocol.py) while sound is on
   host     -> {"type": "paused", "paused": bool}     sharing paused/resumed on the host (also in hello)
   host     -> {"type": "control", "allowed": bool}   the host granted or took back control
   receiver -> {"type": "request-control"}            ask the host for control
@@ -50,6 +52,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from .audio import AudioHub
 from .capture import Monitor, Source
 from .clipboard import MAX_TEXT as MAX_CLIP_TEXT
 from .clipboard import Clipboard
@@ -159,6 +162,7 @@ class Session:
     video_sig: int | None = None
     video_reset: bool = False      # set from the event loop, applied by the encode thread
     video_label: str = ""
+    audio_task: asyncio.Task | None = None
     control: bool = False            # may this receiver send mouse/keyboard input?
     control_requested: bool = False
     device_id: str | None = None   # set when this is a trusted device
@@ -220,6 +224,7 @@ class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
                  controller: InputController | None = None, video_spec: EncoderSpec | None = None,
                  clipboard: Clipboard | None = None,
+                 audio: AudioHub | None = None,
                  files: FileStore | None = None,
                  devices: TrustedDevices | None = None):
         self.source = source
@@ -234,6 +239,7 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.audio = audio                     # sound streaming, when enabled
         self.paused = False                    # host paused sharing: receivers keep the last picture
         self.listeners: list = []              # callables(event: str, session) for the tray app
         self.files = files                     # file transfer, when enabled
@@ -319,6 +325,26 @@ class ScreenLinkServer:
             return
         log.info("Clipboard from receiver #%d (%d characters)", s.id, len(text))
         await self._broadcast_clipboard(text, origin=s)
+
+    # ---------------------------------------------------------------- audio
+    async def _set_audio(self, s: Session, on: bool, codec: str) -> None:
+        if s.audio_task:
+            s.audio_task.cancel()
+            s.audio_task = None
+            self.audio.unsubscribe(s.id)
+        if on:
+            queue = self.audio.subscribe(s.id, codec)
+            s.audio_task = asyncio.create_task(self._audio_loop(s, queue))
+            log.info("Receiver #%d turned sound on (%s)", s.id, codec)
+
+    async def _audio_loop(self, s: Session, queue: asyncio.Queue) -> None:
+        try:
+            while not s.ws.closed:
+                data = await queue.get()
+                await s.ws.send_bytes(data)
+                s._count_bytes += len(data)  # bandwidth only; not a picture update
+        except (ConnectionError, RuntimeError):
+            pass
 
     # ---------------------------------------------------------------- files
     def _session_by_key(self, key: str | None) -> Session | None:
@@ -508,6 +534,7 @@ class ScreenLinkServer:
             "input": session.control,
             "canControl": self.controller is not None,
             "clipboard": self.clipboard is not None,
+            "audio": self.audio.codecs() if self.audio else [],
             "files": self.files is not None,
             **({"key": session.key} if self.files else {}),
             "trusted": device is not None,
@@ -536,6 +563,8 @@ class ScreenLinkServer:
             for t in tasks:
                 t.cancel()
             self.sessions.pop(session.id, None)
+            if session.audio_task:
+                await self._set_audio(session, False, "")
             if self.files:
                 self.files.drop_session(session.id)
             if session.video is not None:
@@ -557,6 +586,8 @@ class ScreenLinkServer:
             await self._renegotiate(s)
         elif kind == "clipboard" and self.clipboard:
             await self._receive_clipboard(s, ev.get("text"))
+        elif kind == "audio" and self.audio:
+            await self._set_audio(s, bool(ev.get("on")), str(ev.get("codec", "pcm")))
         elif kind == "request-control" and self.controller and not s.control:
             if not s.control_requested:
                 log.info("Receiver #%d (%s) asks for control; allow it on the dashboard", s.id, s.device)

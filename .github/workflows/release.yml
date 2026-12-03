@@ -63,6 +63,7 @@ jobs:
           pyinstaller --onefile --name screenlink \
             --add-data "screenlink/web:screenlink/web" \
             --collect-submodules pynput \
+            --collect-data soundcard \
             --collect-submodules pystray \
             scripts/pyinstaller_entry.py
           exe=dist/screenlink; [ -f dist/screenlink.exe ] && exe=dist/screenlink.exe

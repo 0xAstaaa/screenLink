@@ -13,6 +13,7 @@ const els = {
   identify: $("identify"), identifyNum: $("identify-num"), identifyText: $("identify-text"),
   zoomReset: $("zoom-reset"), zoomLabel: $("zoom-label"), zoomIn: $("zoom-in"), zoomOut: $("zoom-out"),
   zoomOutLabel: $("zoom-out-label"),
+  soundBtn: $("sound-btn"), volume: $("volume"), volumeOut: $("volume-out"), volumeRow: $("volume-row"),
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
@@ -43,7 +44,8 @@ const codecSupport = (async () => {
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto", keyMap: "auto", remember: true };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto",
+  sound: false, volume: 80, keyMap: "auto", remember: true };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
 const TOKEN_KEY = "screenlink.token";
 function loadToken() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
@@ -96,7 +98,9 @@ function connect() {
   ws.onmessage = (ev) => {
     if (typeof ev.data !== "string") {
       const buf = ev.data;
-      if (new Uint8Array(buf, 0, 1)[0] === 2) { handleVideo(buf, ws); return; }
+      const kind = new Uint8Array(buf, 0, 1)[0];
+      if (kind === 3) { handleAudio(buf); return; }
+      if (kind === 2) { handleVideo(buf, ws); return; }
       // Draw strictly in order; ack each update (to this socket only) once drawn.
       state.drawChain = state.drawChain
         .then(() => drawUpdate(buf))
@@ -147,6 +151,11 @@ function onHello(msg) {
   state.filesKey = msg.files ? msg.key : null;
   els.filesBox.hidden = !msg.files;
   setCodec(msg);
+  audio.hostCodecs = msg.audio || [];
+  els.soundBtn.hidden = !audio.hostCodecs.length;
+  els.volumeRow.hidden = !audio.hostCodecs.length;
+  if (audio.on) requestAudio();                    // reconnected: ask for sound again
+  else if (prefs.sound && audio.hostCodecs.length) armSoundOnGesture();
   state.hostOs = msg.hostOs || null;
   updateSwap();
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
@@ -789,6 +798,7 @@ function syncPanel() {
   els.showStats.checked = prefs.showStats;
   els.autoFs.checked = prefs.autoFullscreen;
   els.codec.value = prefs.codec;
+  els.volume.value = prefs.volume; els.volumeOut.textContent = `${prefs.volume}%`;
   els.keyMap.value = prefs.keyMap;
 }
 
@@ -828,6 +838,116 @@ async function updateCodecHint() {
   els.codecHint.textContent = hint;
   els.codecHint.hidden = !hint;
 }
+
+// ------------------------------------------------------------------ sound
+// 20 ms packets are scheduled back to back on an AudioContext, ~60 ms ahead.
+// If we fall more than 250 ms behind (e.g. after a hiccup), packets are dropped to catch up.
+const audio = { ctx: null, gain: null, on: false, hostCodecs: [], codec: "pcm", decoder: null, next: 0, played: 0 };
+const AUDIO_LEAD = 0.06;
+const AUDIO_MAX_LEAD = 0.25;
+
+const opusSupport = (async () => {
+  try {
+    if (!window.AudioDecoder) return false;
+    const r = await AudioDecoder.isConfigSupported({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 });
+    return !!r.supported;
+  } catch { return false; }
+})();
+
+async function requestAudio() {
+  audio.codec = audio.hostCodecs.includes("opus") && (await opusSupport) ? "opus" : "pcm";
+  if (audio.codec === "opus" && !audio.decoder) {
+    audio.decoder = new AudioDecoder({
+      output: (data) => {
+        const frames = data.numberOfFrames;  // read before close(), which zeroes it
+        const chans = [];
+        for (let c = 0; c < data.numberOfChannels; c++) {
+          const plane = new Float32Array(frames);
+          data.copyTo(plane, { planeIndex: c, format: "f32-planar" });
+          chans.push(plane);
+        }
+        data.close();
+        if (frames) playChunk(chans, frames);
+      },
+      error: () => { audio.decoder = null; },
+    });
+    audio.decoder.configure({ codec: "opus", sampleRate: 48000, numberOfChannels: 2 });
+  }
+  send({ type: "audio", on: true, codec: audio.codec });
+}
+
+async function setSound(on) {
+  audio.on = on;
+  prefs.sound = on;
+  savePrefs();
+  els.soundBtn.firstChild.textContent = on ? "🔊 " : "🔇 ";
+  els.soundBtn.setAttribute("aria-pressed", String(on));
+  els.soundBtn.classList.toggle("on", on);
+  if (on) {
+    if (!audio.ctx) {
+      audio.ctx = new AudioContext({ sampleRate: 48000, latencyHint: "interactive" });
+      audio.gain = audio.ctx.createGain();
+      audio.gain.connect(audio.ctx.destination);
+    }
+    audio.gain.gain.value = prefs.volume / 100;
+    await audio.ctx.resume().catch(() => {});
+    audio.next = 0;
+    requestAudio();
+  } else {
+    send({ type: "audio", on: false });
+    audio.ctx?.suspend().catch(() => {});
+  }
+}
+
+// Browsers only start sound after a click or key press, so a remembered "sound on"
+// waits for the first one.
+function armSoundOnGesture() {
+  const go = () => { window.removeEventListener("pointerdown", go, true); window.removeEventListener("keydown", go, true);
+    if (!audio.on && prefs.sound && audio.hostCodecs.length) setSound(true); };
+  window.addEventListener("pointerdown", go, true);
+  window.addEventListener("keydown", go, true);
+}
+
+function handleAudio(buf) {
+  if (!audio.on || !audio.ctx) return;
+  const dv = new DataView(buf);
+  const codec = dv.getUint8(1), channels = dv.getUint8(2), samples = dv.getUint16(4, true), seq = dv.getUint32(6, true);
+  const payload = new Uint8Array(buf, 10);
+  if (codec === 1) {
+    if (audio.decoder?.state === "configured") {
+      audio.decoder.decode(new EncodedAudioChunk({ type: "key", timestamp: seq * 20000, data: payload }));
+    }
+    return;
+  }
+  const pcm = new Int16Array(buf.slice(10));
+  const chans = Array.from({ length: channels }, () => new Float32Array(samples));
+  for (let i = 0; i < samples; i++) for (let c = 0; c < channels; c++) chans[c][i] = pcm[i * channels + c] / 32768;
+  playChunk(chans, samples);
+}
+
+function playChunk(chans, frames) {
+  const ctx = audio.ctx;
+  if (!ctx || ctx.state !== "running") return;
+  const now = ctx.currentTime;
+  if (audio.next < now) audio.next = now + AUDIO_LEAD;          // underrun: rebuild a small cushion
+  if (audio.next - now > AUDIO_MAX_LEAD) return;                // too far behind: drop to catch up
+  const b = ctx.createBuffer(chans.length, frames, 48000);
+  chans.forEach((ch, i) => b.copyToChannel(ch, i));
+  const src = ctx.createBufferSource();
+  src.buffer = b;
+  src.connect(audio.gain);
+  src.start(audio.next);
+  audio.next += frames / 48000;
+  audio.played++;
+}
+
+els.soundBtn.addEventListener("click", () => setSound(!audio.on));
+els.volume.addEventListener("input", () => {
+  prefs.volume = Number(els.volume.value);
+  els.volumeOut.textContent = `${prefs.volume}%`;
+  if (audio.gain) audio.gain.gain.value = prefs.volume / 100;
+  savePrefs();
+});
 
 function closePanel() { els.panel.hidden = true; els.settingsBtn.setAttribute("aria-expanded", "false"); }
 els.settingsBtn.addEventListener("click", () => {
