@@ -13,6 +13,8 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  receiver -> {"type": "audio", "on": bool, "codec": "opus"|"pcm"}   start/stop sound (see audio.py)
+  host     -> binary audio packets (kind 3, see protocol.py) while sound is on
   both     -> {"type": "clipboard", "text": "..."}   (only with clipboard sync on; see hello)
 
 Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
@@ -37,6 +39,7 @@ import numpy as np
 from aiohttp import WSMsgType, web
 from PIL import Image
 
+from .audio import AudioHub
 from .capture import Monitor, Source
 from .clipboard import MAX_TEXT as MAX_CLIP_TEXT
 from .clipboard import Clipboard
@@ -138,6 +141,7 @@ class Session:
     video_sig: int | None = None
     video_reset: bool = False      # set from the event loop, applied by the encode thread
     video_label: str = ""
+    audio_task: asyncio.Task | None = None
     # stats, refreshed every second
     _count_updates: int = 0
     _count_bytes: int = 0
@@ -193,7 +197,7 @@ class Session:
 class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
                  controller: InputController | None = None, video_spec: EncoderSpec | None = None,
-                 clipboard: Clipboard | None = None):
+                 clipboard: Clipboard | None = None, audio: AudioHub | None = None):
         self.source = source
         self.pairing = pairing
         self.settings = settings
@@ -206,6 +210,7 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.audio = audio                     # sound streaming, when enabled
         self.clip_poll = CLIP_POLL
         self._clip_text: str | None = None     # last text seen on (or written to) the host clipboard
         self._clip_task: asyncio.Task | None = None
@@ -283,6 +288,26 @@ class ScreenLinkServer:
             return
         log.info("Clipboard from receiver #%d (%d characters)", s.id, len(text))
         await self._broadcast_clipboard(text, origin=s)
+
+    # ---------------------------------------------------------------- audio
+    async def _set_audio(self, s: Session, on: bool, codec: str) -> None:
+        if s.audio_task:
+            s.audio_task.cancel()
+            s.audio_task = None
+            self.audio.unsubscribe(s.id)
+        if on:
+            queue = self.audio.subscribe(s.id, codec)
+            s.audio_task = asyncio.create_task(self._audio_loop(s, queue))
+            log.info("Receiver #%d turned sound on (%s)", s.id, codec)
+
+    async def _audio_loop(self, s: Session, queue: asyncio.Queue) -> None:
+        try:
+            while not s.ws.closed:
+                data = await queue.get()
+                await s.ws.send_bytes(data)
+                s._count_bytes += len(data)  # bandwidth only; not a picture update
+        except (ConnectionError, RuntimeError):
+            pass
 
     def _find_monitor(self, requested) -> Monitor | None:
         mons = self.source.monitors()
@@ -376,6 +401,7 @@ class ScreenLinkServer:
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
             "clipboard": self.clipboard is not None,
+            "audio": self.audio.codecs() if self.audio else [],
             "settings": session.settings_dict(),
             **self._codec_info(session),
         })
@@ -399,6 +425,8 @@ class ScreenLinkServer:
             for t in tasks:
                 t.cancel()
             self.sessions.pop(session.id, None)
+            if session.audio_task:
+                await self._set_audio(session, False, "")
             if session.video is not None:
                 session.video.close()
             log.info("Receiver #%d %s disconnected", session.id, peer)
@@ -417,6 +445,8 @@ class ScreenLinkServer:
             await self._renegotiate(s)
         elif kind == "clipboard" and self.clipboard:
             await self._receive_clipboard(s, ev.get("text"))
+        elif kind == "audio" and self.audio:
+            await self._set_audio(s, bool(ev.get("on")), str(ev.get("codec", "pcm")))
         elif kind == "keyframe":
             s.force_key = True
         elif kind == "monitor":

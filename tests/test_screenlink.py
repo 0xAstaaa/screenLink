@@ -97,10 +97,10 @@ def test_encoder_downscales_and_handles_bgrx():
 
 # ---------------------------------------------------------------- server
 @asynccontextmanager
-async def running(source=None, video_spec=None, clipboard=None, **settings):
+async def running(source=None, video_spec=None, clipboard=None, audio=None, **settings):
     srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
                            StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec,
-                           clipboard=clipboard)
+                           clipboard=clipboard, audio=audio)
     srv.clip_poll = 0.05
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
         srv.port = ts.port
@@ -403,3 +403,56 @@ def test_real_clipboard_round_trip():
     finally:
         if before:
             clip.set(before)
+
+
+# ---------------------------------------------------------------- audio
+def test_audio_packet_roundtrip():
+    from screenlink.protocol import AUDIO_OPUS, AudioPacket, pack_audio, unpack_audio
+    p = AudioPacket(AUDIO_OPUS, 2, 960, 7, b"opus!")
+    assert unpack_audio(pack_audio(p)) == p
+
+
+def test_audio_streams_opus_and_pcm_to_listeners():
+    import numpy as np
+
+    from screenlink.audio import AudioHub, ToneSource
+    from screenlink.protocol import AUDIO_OPUS, AUDIO_PCM, KIND_AUDIO, unpack_audio
+
+    async def next_audio(ws):
+        while True:
+            msg = await ws.receive(timeout=5)
+            if msg.type == WSMsgType.BINARY and msg.data[0] == KIND_AUDIO:
+                return unpack_audio(msg.data)
+            if msg.type == WSMsgType.BINARY:
+                await ws.send_json({"type": "ack"})
+
+    async def go():
+        hub = AudioHub(ToneSource)
+        async with running(StaticSource(), audio=hub) as (srv, ts, cs):
+            a, hello = await _connect(ts, cs)
+            b, _ = await _connect(ts, cs)
+            assert hello["audio"] == ["opus", "pcm"]
+            await a.send_json({"type": "audio", "on": True, "codec": "opus"})
+            await b.send_json({"type": "audio", "on": True, "codec": "pcm"})
+            pa = await next_audio(a)
+            pb = await next_audio(b)
+            assert pa.codec == AUDIO_OPUS and pa.channels == 2 and 0 < len(pa.data) < 1500
+            assert pb.codec == AUDIO_PCM and len(pb.data) == 960 * 2 * 2
+            assert np.frombuffer(pb.data, "<i2").dtype == np.int16
+
+            await a.send_json({"type": "audio", "on": False})
+            await b.close()
+            for _ in range(50):
+                if hub._stop.is_set():
+                    break
+                await asyncio.sleep(0.02)
+            assert hub._stop.is_set()                     # nobody listening: capture stops
+    asyncio.run(go())
+
+
+def test_audio_off_by_default():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["audio"] == []
+    asyncio.run(go())
