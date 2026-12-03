@@ -39,7 +39,7 @@ when asked (for private networks).
 |---|---|
 | `--list-monitors` | Show the monitors the host can share |
 | `--monitor N` | Share monitor N by default (default: the last one, usually the virtual one) |
-| `--allow-input` | Let the second laptop control the mouse and keyboard on its screen |
+| `--allow-input` | Give every new receiver mouse and keyboard control. Without it, you allow devices one by one on the dashboard |
 | `--clipboard` | Sync copied text both ways between the laptops (Linux hosts need `xclip`, or `wl-clipboard` on Wayland) |
 | `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
 | `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
@@ -50,6 +50,9 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--files` | Send files between the laptops: drag onto the receiver's screen, or **Send file** on the dashboard |
+| `--downloads DIR` | Where received files are saved (default: `Downloads/ScreenLink`) |
+| `--forget-devices` | Stop trusting every remembered device, so they need the PIN again |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
 To use **several** laptops, open the link on each one and pick a different monitor.
@@ -70,15 +73,22 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
 - **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
   on screen (dimmed) and the receiver reconnects by itself.
+- **File transfer** (`--files`): drag files onto the receiver's screen (or use *Send files* in Settings) and they're
+  saved on the main laptop. Use **Send file** next to a device on the dashboard to send one the other way, and it
+  pops up on the receiver with a **Download** button. Names are cleaned up and nothing is ever overwritten.
+- **Trusted devices:** tick *Remember this device* once and that laptop reconnects without the PIN, even after
+  the host restarts. The dashboard lists trusted devices with a **Forget** button.
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
   frame rate and bandwidth, plus a **Disconnect** button.
 - **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
   and **Ctrl+V** on the receiver pastes the receiver's clipboard on the main laptop. The Settings panel has
   a shared clipboard box too, for phones and browsers that block clipboard access.
-- **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
 - **Mac ⇄ PC shortcuts:** with a Mac on one side and Windows/Linux on the other, ⌘C/⌘V/⌘Z become Ctrl+C/V/Z
   (and the other way round), so shortcuts do what you expect. In full screen on Chrome/Edge, system shortcuts such as
   Alt+Tab go to the main laptop too. Can be turned off in Settings.
+- **Remote control:** mouse, wheel and keyboard, plus "type text" for tablets and phones. Control is per device:
+  a receiver taps **Ask to control** in Settings, and you click **Allow** (or later **Revoke**) next to it on the dashboard.
+  `--allow-input` gives it to every device straight away.
 - **Touch and zoom:** pinch to zoom and drag to pan on tablets and phones, Ctrl/⌘ + scroll to zoom with a mouse.
   Tap to click, long-press to right-click.
 - **Identify:** flash each receiver's monitor number on screen, handy when several laptops are connected.
@@ -133,11 +143,16 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 ## Security notes
 
 - The PIN is random for each run. 5 wrong guesses lock that IP out for 30 seconds.
+- A remembered device gets a random 256-bit token. The host stores only its SHA-256 hash (in `devices.json`
+  in the ScreenLink settings folder). **Forget** on the dashboard, or `--forget-devices`, revokes it at once.
+  A wrong token counts as a wrong PIN for the lockout.
 - The PIN in a QR link sits in the URL `#fragment`, which browsers never send to servers or proxies.
 - The host dashboard only answers requests from the host machine itself, with a local `Host` header
   (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.
 - Clipboard sync is **off** unless you start the host with `--clipboard`, since anything you copy
   (passwords included) is sent to every connected receiver.
+- File transfer is **off** unless you start the host with `--files`. Uploads need the connection's own secret key,
+  and offered files can only be downloaded by the device they were sent to, for 15 minutes.
 - By default traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
 - With **`--https`**, everything is encrypted. ScreenLink creates a self-signed certificate once and
   reuses it, so browsers warn the first time ("Your connection is not private"). The host prints the
