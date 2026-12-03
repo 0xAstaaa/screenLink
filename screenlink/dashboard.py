@@ -56,6 +56,7 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "pin": server.pairing.pin,
             "monitors": [m.to_dict() for m in server.source.monitors()],
             "input": bool(server.settings.allow_input and server.controller),
+            "clipboard": server.clipboard.name if server.clipboard else None,
             "https": server.scheme == "https",
             "fingerprint": server.fingerprint,
             "localName": server.advertiser.url if server.advertiser and server.advertiser.active else None,

@@ -90,6 +90,7 @@ function render(st) {
   $("https-badge").hidden = !st.https;
   if (st.fingerprint) $("https-badge").title = `Certificate SHA-256:\n${st.fingerprint}`;
   $("input-state").textContent = st.input ? "allowed" : "off (start with --allow-input to enable)";
+  $("clip-state").textContent = st.clipboard ? "on" : "off (start with --clipboard to enable)";
 
   const key = JSON.stringify(st.monitors);
   if (key !== mapKey) { mapKey = key; buildMap(st.monitors); }
