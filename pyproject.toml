@@ -19,6 +19,7 @@ dependencies = [
     "zeroconf>=0.130",
     "cryptography>=42",
     "av>=12",
+    "pystray>=0.19",
 ]
 
 [project.optional-dependencies]

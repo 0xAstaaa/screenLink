@@ -398,6 +398,39 @@ def test_real_clipboard_round_trip():
             clip.set(before)
 
 
+# ---------------------------------------------------------------- pause and events
+def test_pause_stops_updates_and_resumes_with_keyframe():
+    async def go():
+        src = StaticSource()
+        async with running(src) as (srv, ts, cs):
+            events = []
+            srv.listeners.append(lambda ev, s: events.append((ev, s.device)))
+            ws, hello = await _connect(ts, cs, device="Tab")
+            assert hello["paused"] is False and events == [("connected", "Tab")]
+            await _next_update(ws)
+
+            hdr = {"X-ScreenLink": "1"}
+            await cs.post(ts.make_url("/host/api/pause?on=1"), headers=hdr)
+            assert (await _next_json(ws, "paused"))["paused"] is True
+            src.set_pixels(1, 0, 50, 0, 50, 200)
+            await asyncio.sleep(0.3)
+            while True:  # only already-queued messages may arrive; no new picture
+                try:
+                    msg = await ws.receive(timeout=0.3)
+                except asyncio.TimeoutError:
+                    break
+                assert msg.type != WSMsgType.BINARY or srv.paused is False
+
+            await cs.post(ts.make_url("/host/api/pause?on=0"), headers=hdr)
+            assert (await _next_json(ws, "paused"))["paused"] is False
+            upd = await _next_update(ws)
+            assert upd.flags & FLAG_KEY
+            await ws.close()
+            await asyncio.sleep(0.1)
+            assert events[-1] == ("disconnected", "Tab")
+    asyncio.run(go())
+
+
 # ---------------------------------------------------------------- file transfer
 def test_safe_names():
     from screenlink.files import safe_name
