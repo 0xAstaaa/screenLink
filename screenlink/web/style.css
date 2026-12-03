@@ -67,10 +67,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   border: 1px solid var(--border); border-radius: 12px; transition: border-color .2s, box-shadow .2s; }
 #pin:focus { outline: none; border-color: var(--accent); box-shadow: 0 0 0 4px rgba(91, 140, 255, .2); }
 .shake { animation: shake .4s; }
+.trusted-row { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; padding: 10px 12px;
+  border-radius: 12px; border: 1px solid rgba(80, 200, 120, .35); background: rgba(80, 200, 120, .08); }
+.trusted-row span { flex: 1; color: #9be3b4; font-weight: 500; }
 @keyframes shake { 20%, 60% { transform: translateX(-8px); } 40%, 80% { transform: translateX(8px); } }
 
 /* ---------------------------------------------------------------- viewer */
 #viewer { position: fixed; inset: 0; background: #000; }
+#rtc-video { position: fixed; left: 0; top: 0; width: 2px; height: 2px; opacity: 0; pointer-events: none; }
 #stage { position: absolute; inset: 0; display: grid; place-items: center; overflow: hidden; touch-action: none; }
 #screen { display: block; touch-action: none; transform-origin: 0 0; transition: filter .25s; }
 #screen.appear { animation: appear .35s ease-out; }
@@ -93,6 +97,7 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   background: #23304a; font-size: 13px; font-weight: 500; }
 .pill.ok { background: #1d3b2a; color: var(--ok); }
 .pill.bad { background: #44222a; color: #ff9b9b; }
+.pill.warn { background: #3b3118; color: #f5d27a; }
 #stats { font-size: 13px; font-variant-numeric: tabular-nums; }
 
 /* signal bars */
@@ -109,7 +114,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   max-height: calc(100% - 86px); overflow: auto; padding: 18px; gap: 12px;
   background: rgba(18, 22, 30, .92); box-shadow: 0 20px 50px rgba(0, 0, 0, .55); animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { opacity: 0; transform: translateY(-6px); } }
-#type-box, #clip-box { display: grid; gap: 6px; }
+#type-box, #clip-box, #files-box { display: grid; gap: 6px; }
+a.button { display: inline-block; text-decoration: none; color: #fff; font-weight: 600; cursor: pointer;
+  padding: 4px 12px; border-radius: 99px; font-size: 13px; white-space: nowrap;
+  background: linear-gradient(135deg, var(--accent), #8b6cff); }
+#dropzone { background: rgba(10, 14, 22, .7); z-index: 6; pointer-events: none; }
+.drop-card { padding: 36px 48px; border: 2px dashed var(--accent); border-radius: 20px; text-align: center;
+  font-size: 48px; color: var(--accent); background: rgba(91, 140, 255, .08); }
+.drop-card p { font-size: 18px; color: var(--text); margin: 8px 0 0; }
 #clip-box .row { display: flex; gap: 6px; flex-wrap: wrap; }
 .zoom-row { display: flex; align-items: center; gap: 8px; }
 .zoom-row span { flex: 1; }
@@ -135,6 +147,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   padding: 10px 18px; border-radius: 99px; background: rgba(68, 34, 42, .95); color: #ffc9c9;
   font-weight: 500; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .65; } }
+#paused { position: absolute; top: 72px; left: 50%; transform: translateX(-50%); padding: 8px 16px;
+  border-radius: 99px; background: rgba(40, 34, 12, .92); color: #f5d27a; font-weight: 500; z-index: 4; }
 #toast { position: absolute; bottom: 76px; left: 50%; transform: translateX(-50%); z-index: 5;
   display: flex; align-items: center; gap: 10px; max-width: min(90vw, 520px);
   padding: 8px 10px 8px 16px; border-radius: 99px; background: rgba(22, 27, 38, .95);
@@ -198,3 +212,9 @@ th { color: var(--muted); font-weight: 500; }
   .wide-only { display: none; }
   #panel { top: auto; bottom: 12px; right: 12px; max-height: 70%; }
 }
+#sound-btn.on { border-color: var(--accent); color: #cfe0ff; }
+.files-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.files-list li { padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
+.files-list strong { color: var(--text); }
+td.actions { display: flex; gap: 6px; }
+button.asking { border-color: #f5c451; color: #f5c451; animation: pulse 1.2s ease-in-out infinite; }
