@@ -97,10 +97,10 @@ def test_encoder_downscales_and_handles_bgrx():
 
 # ---------------------------------------------------------------- server
 @asynccontextmanager
-async def running(source=None, video_spec=None, clipboard=None, **settings):
+async def running(source=None, video_spec=None, clipboard=None, files=None, **settings):
     srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
                            StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec,
-                           clipboard=clipboard)
+                           clipboard=clipboard, files=files)
     srv.clip_poll = 0.05
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
         srv.port = ts.port
@@ -403,3 +403,68 @@ def test_real_clipboard_round_trip():
     finally:
         if before:
             clip.set(before)
+
+
+# ---------------------------------------------------------------- file transfer
+def test_safe_names():
+    from screenlink.files import safe_name
+    assert safe_name("../../etc/passwd") == "passwd"
+    assert safe_name("C:\\Windows\\evil.exe") == "evil.exe"
+    assert safe_name('a<b>:"c|?*.txt') == "a_b___c___.txt"
+    assert safe_name("CON.txt") == "file_CON.txt"
+    assert safe_name("...") == "file"
+    assert len(safe_name("x" * 500 + ".pdf")) <= 180 and safe_name("x" * 500 + ".pdf").endswith(".pdf")
+
+
+def test_unique_path(tmp_path):
+    from screenlink.files import unique_path
+    (tmp_path / "a.txt").write_text("1")
+    (tmp_path / "a (2).txt").write_text("2")
+    assert unique_path(tmp_path, "a.txt").name == "a (3).txt"
+    assert unique_path(tmp_path, "b").name == "b"
+
+
+def test_file_transfer_both_ways(tmp_path):
+    from screenlink.files import FileStore
+
+    async def go():
+        store = FileStore(tmp_path / "in")
+        async with running(StaticSource(), files=store) as (_, ts, cs):
+            ws, hello = await _connect(ts, cs, device="Safari on iOS")
+            assert hello["files"] is True
+            key = hello["key"]
+
+            # receiver -> host
+            r = await cs.post(ts.make_url("/api/upload?name=../notes.txt"), data=b"hello host")
+            assert r.status == 403                                  # no key
+            for _ in range(2):
+                r = await cs.post(ts.make_url("/api/upload?name=../notes.txt"), data=b"hello host",
+                                  headers={"X-ScreenLink-Key": key})
+                assert r.status == 200
+            assert sorted(p.name for p in (tmp_path / "in").iterdir()) == ["notes (2).txt", "notes.txt"]
+            assert (tmp_path / "in" / "notes.txt").read_bytes() == b"hello host"
+            st = await (await cs.get(ts.make_url("/host/api/state"))).json()
+            assert st["files"]["received"][0]["device"] == "Safari on iOS"
+
+            # host -> receiver
+            sid = st["receivers"][0]["id"]
+            payload = bytes(range(256)) * 1000
+            r = await cs.post(ts.make_url(f"/host/api/send-file/{sid}?name=photo é.jpg"), data=payload,
+                              headers={"X-ScreenLink": "1"})
+            assert r.status == 200
+            offer = await _next_json(ws, "file")
+            assert offer["name"] == "photo é.jpg" and offer["size"] == len(payload)
+            assert (await cs.get(ts.make_url(f"/api/files/{offer['id']}?key=wrong"))).status == 404
+            r = await cs.get(ts.make_url(f"/api/files/{offer['id']}?key={key}"))
+            assert r.status == 200 and await r.read() == payload
+            assert "attachment" in r.headers["Content-Disposition"]
+    asyncio.run(go())
+
+
+def test_files_off_by_default():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            _, hello = await _connect(ts, cs)
+            assert hello["files"] is False and "key" not in hello
+            assert (await cs.post(ts.make_url("/api/upload?name=x"), data=b"x")).status in (404, 405)
+    asyncio.run(go())
