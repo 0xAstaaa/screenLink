@@ -39,6 +39,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--tray", action="store_true",
+                   help="run with an icon in the system tray (PIN, dashboard, pause, quit)")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
@@ -152,6 +154,33 @@ def main(argv=None) -> int:
             except Exception:
                 pass
         app.on_startup.append(open_dashboard)
+    if args.tray:
+        return _run_with_tray(server, app, args, ssl_context, dashboard)
     web.run_app(app, host=args.bind, port=args.port, ssl_context=ssl_context, print=None)
+    return 0
+
+
+def _run_with_tray(server, app, args, ssl_context, dashboard: str) -> int:
+    import threading
+
+    from .dashboard import receiver_url
+    from .tray import TrayApp, run_server_in_thread
+
+    loop, stop = run_server_in_thread(app, args.bind, args.port, ssl_context)
+    done = threading.Event()
+    tray = TrayApp(server, loop, dashboard, lambda: receiver_url(server), done.set)
+    try:
+        try:
+            print("  ScreenLink is in the system tray. Use its menu to quit.")
+            print(f"  No icon? (GNOME needs the AppIndicator extension.) Use {dashboard} and Ctrl+C here.")
+            tray.run()
+        except RuntimeError as e:
+            print(f"  Tray icon unavailable: {e}. Running in this terminal instead.")
+            while not done.wait(0.5):
+                pass
+    except KeyboardInterrupt:
+        pass
+    finally:
+        stop()
     return 0
 
