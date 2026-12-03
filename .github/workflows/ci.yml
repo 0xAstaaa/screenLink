@@ -47,8 +47,15 @@ jobs:
           cache-dependency-path: pyproject.toml
       - name: Install
         run: python -m pip install -e ".[dev]"
+      - name: Linux clipboard tools (for the real clipboard test)
+        if: runner.os == 'Linux'
+        run: sudo apt-get update && sudo apt-get install -y xclip xvfb
       - name: Run tests
+        if: runner.os != 'Linux'
         run: python -m pytest -v
+      - name: Run tests (in a virtual X display)
+        if: runner.os == 'Linux'
+        run: xvfb-run -a python -m pytest -v
       - name: CLI smoke test
         run: python -m screenlink --version
 
