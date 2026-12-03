@@ -29,6 +29,7 @@ import itertools
 import json
 import logging
 import mimetypes
+import sys
 import time
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -101,6 +102,11 @@ class FlowControl:
 
     async def wait(self) -> None:
         await self._ready.wait()
+
+
+def host_os() -> str:
+    """"windows", "mac" or "linux": lets the receiver translate shortcuts (⌘C <-> Ctrl+C)."""
+    return "windows" if sys.platform == "win32" else "mac" if sys.platform == "darwin" else "linux"
 
 
 def _clamp(value, lo, hi, default):
@@ -375,6 +381,7 @@ class ScreenLinkServer:
             "monitor": monitor.to_dict(),
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
+            "hostOs": host_os(),
             "clipboard": self.clipboard is not None,
             "settings": session.settings_dict(),
             **self._codec_info(session),
