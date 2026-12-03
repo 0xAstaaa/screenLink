@@ -76,6 +76,9 @@ To use **several** laptops, open the link on each one and pick a different monit
   and **Ctrl+V** on the receiver pastes the receiver's clipboard on the main laptop. The Settings panel has
   a shared clipboard box too, for phones and browsers that block clipboard access.
 - **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
+- **Mac ⇄ PC shortcuts:** with a Mac on one side and Windows/Linux on the other, ⌘C/⌘V/⌘Z become Ctrl+C/V/Z
+  (and the other way round), so shortcuts do what you expect. In full screen on Chrome/Edge, system shortcuts such as
+  Alt+Tab go to the main laptop too. Can be turned off in Settings.
 - **Touch and zoom:** pinch to zoom and drag to pan on tablets and phones, Ctrl/⌘ + scroll to zoom with a mouse.
   Tap to click, long-press to right-click.
 - **Identify:** flash each receiver's monitor number on screen, handy when several laptops are connected.
