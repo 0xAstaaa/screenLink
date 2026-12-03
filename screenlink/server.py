@@ -18,6 +18,11 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   host     -> {"type": "control", "allowed": bool}   the host granted or took back control
   receiver -> {"type": "request-control"}            ask the host for control
   both     -> {"type": "clipboard", "text": "..."}   (only with clipboard sync on; see hello)
+  host     -> {"type": "file", "id": "...", "name": "...", "size": 123}   the host offers a file
+
+With file transfer on, hello has "files": true and a per-connection "key". The receiver
+uploads with POST /api/upload?name=... (header X-ScreenLink-Key) and downloads offers
+from GET /api/files/<id>?key=...
 
 Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
 and may ask for one in settings ("codec": "auto" | "h264" | "jpeg"). The host answers
@@ -33,7 +38,9 @@ import itertools
 import json
 import logging
 import mimetypes
+import secrets
 import time
+import urllib.parse
 from dataclasses import dataclass, field
 from pathlib import Path
 
@@ -46,6 +53,7 @@ from .clipboard import MAX_TEXT as MAX_CLIP_TEXT
 from .clipboard import Clipboard
 from .devices import TrustedDevices
 from .encoder import FrameEncoder
+from .files import CHUNK, FileStore
 from .input_control import InputController
 from .pairing import Pairing
 from .protocol import VideoFrame, pack, pack_video
@@ -128,6 +136,7 @@ class Session:
     target_quality: int
     max_width: int | None
     connected_at: float = field(default_factory=time.time)
+    key: str = field(default_factory=lambda: secrets.token_urlsafe(18))  # authorizes HTTP file transfers
     encoder: FrameEncoder = field(default_factory=FrameEncoder)
     flow: FlowControl = field(default_factory=FlowControl)
     quality: int = 0
@@ -203,7 +212,9 @@ class Session:
 class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
                  controller: InputController | None = None, video_spec: EncoderSpec | None = None,
-                 clipboard: Clipboard | None = None, devices: TrustedDevices | None = None):
+                 clipboard: Clipboard | None = None,
+                 files: FileStore | None = None,
+                 devices: TrustedDevices | None = None):
         self.source = source
         self.pairing = pairing
         self.settings = settings
@@ -216,6 +227,7 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.files = files                     # file transfer, when enabled
         self.devices = devices or TrustedDevices()  # in memory unless given a file
         self.clip_poll = CLIP_POLL
         self._clip_text: str | None = None     # last text seen on (or written to) the host clipboard
@@ -231,6 +243,10 @@ class ScreenLinkServer:
         app.router.add_static("/static/", WEB_DIR)
         add_dashboard_routes(app, self)
         app.on_shutdown.append(self._on_shutdown)
+        if self.files:
+            app.router.add_post("/api/upload", self._upload)
+            app.router.add_get("/api/files/{oid}", self._download)
+            app.on_cleanup.append(lambda _app: asyncio.to_thread(self.files.close))
         if self.clipboard:
             app.on_startup.append(self._start_clipboard)
             app.on_cleanup.append(self._stop_clipboard)
@@ -294,6 +310,47 @@ class ScreenLinkServer:
             return
         log.info("Clipboard from receiver #%d (%d characters)", s.id, len(text))
         await self._broadcast_clipboard(text, origin=s)
+
+    # ---------------------------------------------------------------- files
+    def _session_by_key(self, key: str | None) -> Session | None:
+        if not key:
+            return None
+        for s in self.sessions.values():
+            if secrets.compare_digest(s.key, key):
+                return s
+        return None
+
+    async def _upload(self, request: web.Request) -> web.Response:
+        s = self._session_by_key(request.headers.get("X-ScreenLink-Key"))
+        if s is None:
+            raise web.HTTPForbidden(text="Not connected.")
+        name = request.query.get("name", "file")
+        try:
+            item = await self.files.save_upload(name, request.content.iter_chunked(CHUNK), s.device)
+        except ValueError as e:
+            raise web.HTTPRequestEntityTooLarge(max_size=0, actual_size=0, text=str(e)) from e
+        log.info("Received %s (%d bytes) from receiver #%d", item.name, item.size, s.id)
+        return web.json_response({"name": item.name, "size": item.size})
+
+    async def _download(self, request: web.Request) -> web.StreamResponse:
+        s = self._session_by_key(request.query.get("key"))
+        offer = self.files.get_offer(request.match_info["oid"], s.id) if s else None
+        if offer is None:
+            raise web.HTTPNotFound(text="This file is no longer available.")
+        quoted = urllib.parse.quote(offer.name)
+        return web.FileResponse(offer.path, headers={
+            "Content-Disposition": f"attachment; filename*=UTF-8''{quoted}",
+            "Content-Type": "application/octet-stream", "Cache-Control": "no-store"})
+
+    async def offer_file(self, session_id: int, name: str, chunks) -> bool:
+        """Dashboard upload: offer a file to one receiver."""
+        s = self.sessions.get(session_id)
+        if s is None or self.files is None:
+            return False
+        offer = await self.files.add_offer(name, chunks, s.id)
+        await s.ws.send_json({"type": "file", "id": offer.id, "name": offer.name, "size": offer.size})
+        log.info("Offered %s (%d bytes) to receiver #%d", offer.name, offer.size, s.id)
+        return True
 
     def _find_monitor(self, requested) -> Monitor | None:
         mons = self.source.monitors()
@@ -421,6 +478,8 @@ class ScreenLinkServer:
             "input": session.control,
             "canControl": self.controller is not None,
             "clipboard": self.clipboard is not None,
+            "files": self.files is not None,
+            **({"key": session.key} if self.files else {}),
             "trusted": device is not None,
             **({"token": new_token} if new_token else {}),
             "settings": session.settings_dict(),
@@ -446,6 +505,8 @@ class ScreenLinkServer:
             for t in tasks:
                 t.cancel()
             self.sessions.pop(session.id, None)
+            if self.files:
+                self.files.drop_session(session.id)
             if session.video is not None:
                 session.video.close()
             log.info("Receiver #%d %s disconnected", session.id, peer)

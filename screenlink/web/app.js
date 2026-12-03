@@ -18,7 +18,8 @@ const els = {
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
   controlBox: $("control-box"), requestControl: $("request-control"),
   clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
-  toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"),
+  toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"), toastDownload: $("toast-download"),
+  filesBox: $("files-box"), filesBtn: $("files-btn"), filesInput: $("files-input"), dropzone: $("dropzone"),
 };
 const ctx = els.canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -112,6 +113,7 @@ function connect() {
     else if (msg.type === "codec") setCodec(msg);
     else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
+    else if (msg.type === "file") onFileOffer(msg);
     else if (msg.type === "error") onAuthError(msg.message, msg.code);
   };
 
@@ -139,6 +141,8 @@ function onHello(msg) {
   els.banner.hidden = true;
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;
+  state.filesKey = msg.files ? msg.key : null;
+  els.filesBox.hidden = !msg.files;
   setCodec(msg);
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
@@ -616,11 +620,71 @@ let toastTimer;
 function showToast(text, offerCopy = false) {
   els.toastText.textContent = text;
   els.toastCopy.hidden = !offerCopy;
+  els.toastDownload.hidden = true;
   els.toastCopy.textContent = "Copy";
   els.toast.hidden = false;
   clearTimeout(toastTimer);
   toastTimer = setTimeout(() => { els.toast.hidden = true; }, offerCopy ? 8000 : 2500);
 }
+
+// ------------------------------------------------------------------ files
+function fmtSize(n) {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB`
+    : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
+}
+
+function onFileOffer(f) {
+  showToast(`Main laptop sent ${f.name} (${fmtSize(f.size)})`);
+  els.toastDownload.href = `/api/files/${encodeURIComponent(f.id)}?key=${encodeURIComponent(state.filesKey)}`;
+  els.toastDownload.download = f.name;
+  els.toastDownload.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 30000);
+}
+els.toastDownload.addEventListener("click", () => {
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 800);
+});
+
+function uploadOne(file, index, total) {
+  return new Promise((resolve) => {
+    const xhr = new XMLHttpRequest();
+    const label = total > 1 ? `${file.name} (${index + 1}/${total})` : file.name;
+    xhr.open("POST", `/api/upload?name=${encodeURIComponent(file.name)}`);
+    xhr.setRequestHeader("X-ScreenLink-Key", state.filesKey);
+    xhr.upload.onprogress = (e) => {
+      if (e.lengthComputable) showToast(`Sending ${label}… ${Math.round((e.loaded / e.total) * 100)}%`);
+    };
+    xhr.onload = () => resolve(xhr.status === 200);
+    xhr.onerror = () => resolve(false);
+    showToast(`Sending ${label}…`);
+    xhr.send(file);
+  });
+}
+
+async function sendFiles(list) {
+  const files = [...list].filter((f) => f.size > 0 || f.type);  // skip dropped folders
+  if (!state.filesKey || !files.length) return;
+  let ok = 0;
+  for (const [i, f] of files.entries()) if (await uploadOne(f, i, files.length)) ok++;
+  showToast(ok === files.length ? `Sent ${ok === 1 ? files[0].name : `${ok} files`} to the main laptop`
+    : `${files.length - ok} of ${files.length} files could not be sent`);
+}
+
+els.filesBtn.addEventListener("click", () => els.filesInput.click());
+els.filesInput.addEventListener("change", () => { sendFiles(els.filesInput.files); els.filesInput.value = ""; });
+let dragDepth = 0;
+const hasFiles = (e) => state.filesKey && !els.viewer.hidden && [...(e.dataTransfer?.types || [])].includes("Files");
+window.addEventListener("dragenter", (e) => { if (hasFiles(e)) { dragDepth++; els.dropzone.hidden = false; } });
+window.addEventListener("dragleave", () => { if (dragDepth && --dragDepth === 0) els.dropzone.hidden = true; });
+window.addEventListener("dragover", (e) => { if (hasFiles(e)) e.preventDefault(); });
+window.addEventListener("drop", (e) => {
+  if (!hasFiles(e)) return;
+  e.preventDefault();
+  dragDepth = 0;
+  els.dropzone.hidden = true;
+  sendFiles(e.dataTransfer.files);
+});
 
 els.toastCopy.addEventListener("click", async () => {
   const ok = await copyLocal(state.hostClip);

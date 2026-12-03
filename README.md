@@ -50,6 +50,8 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--files` | Send files between the laptops: drag onto the receiver's screen, or **Send file** on the dashboard |
+| `--downloads DIR` | Where received files are saved (default: `Downloads/ScreenLink`) |
 | `--forget-devices` | Stop trusting every remembered device, so they need the PIN again |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
@@ -71,6 +73,9 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
 - **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
   on screen (dimmed) and the receiver reconnects by itself.
+- **File transfer** (`--files`): drag files onto the receiver's screen (or use *Send files* in Settings) and they're
+  saved on the main laptop. Use **Send file** next to a device on the dashboard to send one the other way, and it
+  pops up on the receiver with a **Download** button. Names are cleaned up and nothing is ever overwritten.
 - **Trusted devices:** tick *Remember this device* once and that laptop reconnects without the PIN, even after
   the host restarts. The dashboard lists trusted devices with a **Forget** button.
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
@@ -143,6 +148,8 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
   (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.
 - Clipboard sync is **off** unless you start the host with `--clipboard`, since anything you copy
   (passwords included) is sent to every connected receiver.
+- File transfer is **off** unless you start the host with `--files`. Uploads need the connection's own secret key,
+  and offered files can only be downloaded by the device they were sent to, for 15 minutes.
 - By default traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
 - With **`--https`**, everything is encrypted. ScreenLink creates a self-signed certificate once and
   reuses it, so browsers warn the first time ("Your connection is not private"). The host prints the

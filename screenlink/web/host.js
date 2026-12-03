@@ -110,20 +110,61 @@ function render(st) {
   const rows = st.receivers.map((r) => {
     const b = el("button", { type: "button", className: "secondary tiny", textContent: "Disconnect" });
     b.onclick = () => action(`/host/api/kick/${r.id}`).then(refresh).catch(() => {});
+    const actions = el("td", { className: "actions" });
+    if (st.files) {
+      const f = el("button", { type: "button", className: "secondary tiny", textContent: "Send file" });
+      f.onclick = () => pickAndSend(r.id, f);
+      actions.append(f);
+    }
+    actions.append(b);
     return el("tr", {},
       el("td", { textContent: r.trusted ? `✓ ${r.device}` : r.device, title: r.trusted ? "Trusted device" : "" }),
       el("td", { textContent: r.peer }),
       el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.codec }),
       el("td", { textContent: r.fps }),
       el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.codec.startsWith("H.264") ? "auto" : r.quality }),
-      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, controlButton(r, st.canControl)), el("td", {}, b));
+      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, controlButton(r, st.canControl)), actions);
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);
+  renderFiles(st.files);
   renderDevices(st.devices || []);
   $("receivers").hidden = rows.length === 0;
   $("empty").hidden = rows.length > 0;
   $("count").textContent = rows.length;
 }
+
+function fmtSize(n) {
+  return n >= 1e9 ? `${(n / 1e9).toFixed(1)} GB` : n >= 1e6 ? `${(n / 1e6).toFixed(1)} MB`
+    : n >= 1e3 ? `${Math.round(n / 1e3)} KB` : `${n} B`;
+}
+
+function renderFiles(files) {
+  $("files-card").hidden = !files;
+  if (!files) return;
+  $("files-folder").textContent = files.folder;
+  $("files-empty").hidden = files.received.length > 0;
+  $("files-list").replaceChildren(...files.received.map((f) => el("li", {},
+    el("strong", { textContent: f.name }), ` ${fmtSize(f.size)} · from ${f.device} · `,
+    new Date(f.at * 1000).toLocaleTimeString([], { hour: "2-digit", minute: "2-digit" }))));
+}
+
+let sendTarget = null;
+function pickAndSend(sid, button) { sendTarget = { sid, button }; $("send-input").click(); }
+$("send-input").onchange = async () => {
+  const file = $("send-input").files[0];
+  $("send-input").value = "";
+  if (!file || !sendTarget) return;
+  const { sid, button } = sendTarget;
+  button.textContent = "Sending…";
+  button.disabled = true;
+  try {
+    const r = await fetch(`/host/api/send-file/${sid}?name=${encodeURIComponent(file.name)}`,
+      { method: "POST", headers: { "X-ScreenLink": "1" }, body: file });
+    button.textContent = r.ok ? "Sent ✓" : "Failed";
+  } catch { button.textContent = "Failed"; }
+  setTimeout(refresh, 1500);
+};
+$("open-downloads").onclick = () => action("/host/api/open-downloads").catch(() => {});
 
 function fmtWhen(t) {
   const d = new Date(t * 1000);

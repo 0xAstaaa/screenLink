@@ -58,6 +58,8 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "input": bool(server.settings.allow_input and server.controller),
             "canControl": server.controller is not None,
             "clipboard": server.clipboard.name if server.clipboard else None,
+            "files": {"folder": str(server.files.folder),
+                      "received": [r.to_dict() for r in server.files.received]} if server.files else None,
             "https": server.scheme == "https",
             "fingerprint": server.fingerprint,
             "localName": server.advertiser.url if server.advertiser and server.advertiser.active else None,
@@ -76,6 +78,23 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     async def kick(request: web.Request):
         ok = server.kick(int(request.match_info["sid"]))
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    async def send_file(request: web.Request):
+        from .files import CHUNK
+        try:
+            ok = await server.offer_file(int(request.match_info["sid"]), request.query.get("name", "file"),
+                                         request.content.iter_chunked(CHUNK))
+        except ValueError as e:
+            raise web.HTTPRequestEntityTooLarge(max_size=0, actual_size=0, text=str(e)) from e
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    async def open_downloads(request: web.Request):
+        if not server.files:
+            raise web.HTTPNotFound()
+        from .files import open_folder
+        server.files.folder.mkdir(parents=True, exist_ok=True)
+        await asyncio.to_thread(open_folder, server.files.folder)
+        return web.json_response({"ok": True})
 
     async def control(request: web.Request):
         allow = request.query.get("allow") == "1"
@@ -104,5 +123,7 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     app.router.add_get("/host/qr.svg", guard(qr))
     app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))
     app.router.add_post("/host/api/kick/{sid:\\d+}", guard(kick, action=True))
+    app.router.add_post("/host/api/send-file/{sid:\\d+}", guard(send_file, action=True))
+    app.router.add_post("/host/api/open-downloads", guard(open_downloads, action=True))
     app.router.add_post("/host/api/control/{sid:\\d+}", guard(control, action=True))
     app.router.add_post("/host/api/forget/{did:[0-9a-f]+}", guard(forget, action=True))
