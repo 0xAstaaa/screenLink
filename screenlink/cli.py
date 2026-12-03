@@ -39,6 +39,10 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--audio", action="store_true",
+                   help="stream this laptop's sound to receivers (they turn it on with the speaker button)")
+    p.add_argument("--audio-device", metavar="NAME", default=None,
+                   help="record this device instead of the speakers (on macOS: a loopback such as BlackHole)")
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
@@ -91,8 +95,15 @@ def main(argv=None) -> int:
         clipboard = detect() if args.source == "screen" else MemoryClipboard()
         if clipboard is None:
             print(f"  Clipboard sync is unavailable: {install_hint()}.", file=sys.stderr)
+    audio = None
+    if args.audio:
+        from .audio import AudioHub, LoopbackSource, ToneSource
+        if args.source == "test" and not args.audio_device:
+            audio = AudioHub(ToneSource)
+        else:
+            audio = AudioHub(lambda: LoopbackSource(args.audio_device))
     server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
-                              clipboard=clipboard)
+                              clipboard=clipboard, audio=audio)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -134,6 +145,11 @@ def main(argv=None) -> int:
         print("  Input from receivers is ENABLED.")
     if clipboard:
         print(f"  Clipboard sync is on ({clipboard.name}).")
+    if audio:
+        what = "a test tone" if args.source == "test" and not args.audio_device else \
+            (args.audio_device or "this laptop's speakers")
+        codecs = " or ".join({"opus": "Opus", "pcm": "PCM"}[c] for c in audio.codecs())
+        print(f"  Sound: streaming {what} ({codecs}) to receivers that switch it on.")
     print("  Press Ctrl+C to stop.\n")
 
     app = server.build_app()
