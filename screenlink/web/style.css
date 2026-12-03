@@ -35,7 +35,7 @@ code { font: 13px ui-monospace, SFMono-Regular, Consolas, monospace; }
     radial-gradient(25% 25% at 50% 90%, rgba(60, 200, 200, .25), transparent 70%);
   animation: drift 18s ease-in-out infinite alternate; }
 @keyframes drift { to { transform: translate(4%, -3%) rotate(8deg) scale(1.08); } }
-@media (prefers-reduced-motion: reduce) { .bg-glow, #banner, .spinner { animation: none !important; } }
+@media (prefers-reduced-motion: reduce) { .bg-glow, #banner, #toast, .spinner { animation: none !important; } }
 
 .card { position: relative; background: var(--card); border: 1px solid var(--border); border-radius: 16px;
   padding: 24px; display: grid; gap: 14px; backdrop-filter: blur(12px); -webkit-backdrop-filter: blur(12px); }
@@ -109,7 +109,8 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   max-height: calc(100% - 86px); overflow: auto; padding: 18px; gap: 12px;
   background: rgba(18, 22, 30, .92); box-shadow: 0 20px 50px rgba(0, 0, 0, .55); animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { opacity: 0; transform: translateY(-6px); } }
-#type-box { display: grid; gap: 6px; }
+#type-box, #clip-box { display: grid; gap: 6px; }
+#clip-box .row { display: flex; gap: 6px; flex-wrap: wrap; }
 .zoom-row { display: flex; align-items: center; gap: 8px; }
 .zoom-row span { flex: 1; }
 .zoom-row output { min-width: 3.5em; text-align: center; font-variant-numeric: tabular-nums; }
@@ -134,6 +135,12 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   padding: 10px 18px; border-radius: 99px; background: rgba(68, 34, 42, .95); color: #ffc9c9;
   font-weight: 500; animation: pulse 1.6s ease-in-out infinite; }
 @keyframes pulse { 50% { opacity: .65; } }
+#toast { position: absolute; bottom: 76px; left: 50%; transform: translateX(-50%); z-index: 5;
+  display: flex; align-items: center; gap: 10px; max-width: min(90vw, 520px);
+  padding: 8px 10px 8px 16px; border-radius: 99px; background: rgba(22, 27, 38, .95);
+  border: 1px solid var(--border); box-shadow: 0 10px 30px rgba(0, 0, 0, .5); animation: toast-in .2s ease-out; }
+#toast-text { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+@keyframes toast-in { from { opacity: 0; transform: translate(-50%, 8px); } }
 #fs-prompt { position: absolute; left: 50%; top: 50%; transform: translate(-50%, -50%);
   padding: 16px 28px; font-size: 18px; border-radius: 14px; box-shadow: 0 10px 40px rgba(0, 0, 0, .6); }
 #fs-prompt:active { transform: translate(-50%, -50%) scale(.97); }

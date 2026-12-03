@@ -13,6 +13,7 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  both     -> {"type": "clipboard", "text": "..."}   (only with clipboard sync on; see hello)
 
 Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
 and may ask for one in settings ("codec": "auto" | "h264" | "jpeg"). The host answers
@@ -37,6 +38,8 @@ from aiohttp import WSMsgType, web
 from PIL import Image
 
 from .capture import Monitor, Source
+from .clipboard import MAX_TEXT as MAX_CLIP_TEXT
+from .clipboard import Clipboard
 from .encoder import FrameEncoder
 from .input_control import InputController
 from .pairing import Pairing
@@ -55,6 +58,7 @@ REFINE_QUALITY = 90
 MIN_QUALITY = 30
 FPS_RANGE = (5, 60)
 QUALITY_RANGE = (20, 95)
+CLIP_POLL = 0.5            # seconds between host clipboard checks
 
 
 @dataclass
@@ -188,7 +192,8 @@ class Session:
 
 class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
-                 controller: InputController | None = None, video_spec: EncoderSpec | None = None):
+                 controller: InputController | None = None, video_spec: EncoderSpec | None = None,
+                 clipboard: Clipboard | None = None):
         self.source = source
         self.pairing = pairing
         self.settings = settings
@@ -200,6 +205,10 @@ class ScreenLinkServer:
         self.scheme = "http"
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
+        self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.clip_poll = CLIP_POLL
+        self._clip_text: str | None = None     # last text seen on (or written to) the host clipboard
+        self._clip_task: asyncio.Task | None = None
 
     # ---------------------------------------------------------------- app
     def build_app(self) -> web.Application:
@@ -211,6 +220,9 @@ class ScreenLinkServer:
         app.router.add_static("/static/", WEB_DIR)
         add_dashboard_routes(app, self)
         app.on_shutdown.append(self._on_shutdown)
+        if self.clipboard:
+            app.on_startup.append(self._start_clipboard)
+            app.on_cleanup.append(self._stop_clipboard)
         return app
 
     async def _index(self, request: web.Request) -> web.FileResponse:
@@ -219,6 +231,58 @@ class ScreenLinkServer:
     async def _on_shutdown(self, app: web.Application) -> None:
         for s in list(self.sessions.values()):
             await s.ws.close(code=1001, message=b"host shutting down")
+
+    # ---------------------------------------------------------------- clipboard
+    async def _start_clipboard(self, app: web.Application) -> None:
+        self._clip_text = await self._read_clipboard()  # don't push what was already there
+        self._clip_task = asyncio.create_task(self._clipboard_loop())
+
+    async def _stop_clipboard(self, app: web.Application) -> None:
+        if self._clip_task:
+            self._clip_task.cancel()
+
+    async def _read_clipboard(self) -> str | None:
+        try:
+            text = await asyncio.to_thread(self.clipboard.get)
+        except Exception as e:  # a busy or broken clipboard must not stop the stream
+            log.debug("Clipboard read failed: %s", e)
+            return None
+        return text[:MAX_CLIP_TEXT] if text else text
+
+    async def _clipboard_loop(self) -> None:
+        """Watch the host clipboard and send new text to every receiver."""
+        while True:
+            await asyncio.sleep(self.clip_poll)
+            if not self.sessions:
+                continue
+            text = await self._read_clipboard()
+            if not text or text == self._clip_text:
+                continue
+            self._clip_text = text
+            await self._broadcast_clipboard(text, origin=None)
+
+    async def _broadcast_clipboard(self, text: str, origin: Session | None) -> None:
+        for s in list(self.sessions.values()):
+            if s is origin:
+                continue
+            try:
+                await s.ws.send_json({"type": "clipboard", "text": text})
+            except (ConnectionError, RuntimeError):
+                pass
+
+    async def _receive_clipboard(self, s: Session, text) -> None:
+        if not isinstance(text, str) or not text or text == self._clip_text:
+            return
+        text = text[:MAX_CLIP_TEXT]
+        previous, self._clip_text = self._clip_text, text  # before the write, so the watcher won't echo it
+        try:
+            await asyncio.to_thread(self.clipboard.set, text)
+        except Exception as e:
+            self._clip_text = previous
+            log.warning("Could not write the clipboard: %s", e)
+            return
+        log.info("Clipboard from receiver #%d (%d characters)", s.id, len(text))
+        await self._broadcast_clipboard(text, origin=s)
 
     def _find_monitor(self, requested) -> Monitor | None:
         mons = self.source.monitors()
@@ -267,7 +331,7 @@ class ScreenLinkServer:
 
     # ---------------------------------------------------------------- websocket
     async def _ws(self, request: web.Request) -> web.WebSocketResponse:
-        ws = web.WebSocketResponse(heartbeat=10, max_msg_size=64 * 1024)
+        ws = web.WebSocketResponse(heartbeat=10, max_msg_size=512 * 1024)
         await ws.prepare(request)
         peer = request.remote or "unknown"
 
@@ -311,6 +375,7 @@ class ScreenLinkServer:
             "monitor": monitor.to_dict(),
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
+            "clipboard": self.clipboard is not None,
             "settings": session.settings_dict(),
             **self._codec_info(session),
         })
@@ -350,6 +415,8 @@ class ScreenLinkServer:
         elif kind == "settings":
             s.apply_settings(ev)
             await self._renegotiate(s)
+        elif kind == "clipboard" and self.clipboard:
+            await self._receive_clipboard(s, ev.get("text"))
         elif kind == "keyframe":
             s.force_key = True
         elif kind == "monitor":

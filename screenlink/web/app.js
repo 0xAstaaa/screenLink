@@ -15,6 +15,8 @@ const els = {
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
+  toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"),
 };
 const ctx = els.canvas.getContext("2d", { alpha: false, desynchronized: true });
 
@@ -51,6 +53,7 @@ const state = {
   wakeLock: null, drawChain: Promise.resolve(), fromLink: false,
   view: { s: 1, tx: 0, ty: 0 },
   codec: "jpeg", encoder: "", h264Available: false,
+  clipboard: false, hostClip: "", pastePending: null,
 };
 // H.264 decoder state (one decoder per connection)
 const video = { decoder: null, ws: null, pending: 0, waitingKey: true, keyRequested: false, ts: 0 };
@@ -100,6 +103,7 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "clipboard") onHostClipboard(msg.text);
     else if (msg.type === "error") onAuthError(msg.message);
   };
 
@@ -125,6 +129,8 @@ function onHello(msg) {
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
   els.typeBox.hidden = !msg.input;
+  state.clipboard = !!msg.clipboard;
+  els.clipBox.hidden = !state.clipboard;
   setCodec(msg);
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
@@ -510,7 +516,7 @@ function endTouch(e) {
 els.stage.addEventListener("pointerup", endTouch);
 els.stage.addEventListener("pointercancel", endTouch);
 
-function isUiTarget(t) { return t instanceof Element && !!t.closest("#panel, #toolbar, #fs-prompt, #zoom-reset"); }
+function isUiTarget(t) { return t instanceof Element && !!t.closest("#panel, #toolbar, #fs-prompt, #zoom-reset, #toast"); }
 for (const type of ["keydown", "keyup"]) {
   window.addEventListener(type, (e) => {
     if (els.viewer.hidden || isUiTarget(e.target)) return;
@@ -518,10 +524,90 @@ for (const type of ["keydown", "keyup"]) {
       if (type === "keydown" && e.key.toLowerCase() === "f") toggleFullscreen();
       return;
     }
+    // Ctrl/⌘+V with clipboard sync: let the browser fire "paste" first, so the host
+    // gets this device's clipboard before the keystroke that pastes it.
+    if (type === "keydown" && state.clipboard && (e.ctrlKey || e.metaKey) && e.key.toLowerCase() === "v") {
+      clearTimeout(state.pastePending);
+      const key = e.key;
+      state.pastePending = setTimeout(() => finishPaste(key), 250);  // no paste event: just send the key
+      return;
+    }
     e.preventDefault();
     sendInput({ kind: type, key: e.key });
   });
 }
+
+function finishPaste(key) {
+  if (state.pastePending == null) return;
+  clearTimeout(state.pastePending);
+  state.pastePending = null;
+  sendInput({ kind: "keydown", key });
+}
+
+window.addEventListener("paste", (e) => {
+  if (els.viewer.hidden || isUiTarget(e.target) || !state.clipboard) return;
+  e.preventDefault();
+  const text = e.clipboardData?.getData("text/plain") || "";
+  if (text) sendClipboard(text, state.pastePending == null);
+  if (state.pastePending != null) finishPaste("v");
+});
+
+// ------------------------------------------------------------------ clipboard
+function sendClipboard(text, announce = true) {
+  if (!text || !state.clipboard) return;
+  state.hostClip = text;
+  els.clipText.value = text;
+  send({ type: "clipboard", text });
+  if (announce) showToast("Sent to the main laptop's clipboard");
+}
+
+async function copyLocal(text) {
+  try {
+    if (navigator.clipboard && window.isSecureContext) { await navigator.clipboard.writeText(text); return true; }
+  } catch { /* not allowed right now: fall back */ }
+  // Works on plain http too, but only during a click or key press.
+  const ta = Object.assign(document.createElement("textarea"), { value: text, readOnly: true });
+  ta.style.cssText = "position:fixed;opacity:0;pointer-events:none";
+  document.body.append(ta);
+  ta.select();
+  let ok = false;
+  try { ok = document.execCommand("copy"); } catch { ok = false; }
+  ta.remove();
+  return ok;
+}
+
+async function onHostClipboard(text) {
+  if (typeof text !== "string") return;
+  state.hostClip = text;
+  if (document.activeElement !== els.clipText) els.clipText.value = text;
+  const copied = document.hasFocus() && navigator.clipboard && window.isSecureContext
+    && await navigator.clipboard.writeText(text).then(() => true, () => false);
+  showToast(copied ? "Copied from the main laptop" : "Text copied on the main laptop", !copied);
+}
+
+let toastTimer;
+function showToast(text, offerCopy = false) {
+  els.toastText.textContent = text;
+  els.toastCopy.hidden = !offerCopy;
+  els.toastCopy.textContent = "Copy";
+  els.toast.hidden = false;
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, offerCopy ? 8000 : 2500);
+}
+
+els.toastCopy.addEventListener("click", async () => {
+  const ok = await copyLocal(state.hostClip);
+  els.toastCopy.textContent = ok ? "Copied ✓" : "Use Settings";
+  clearTimeout(toastTimer);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, 1200);
+});
+els.clipCopy.addEventListener("click", async () => {
+  const ok = await copyLocal(els.clipText.value);
+  els.clipCopy.textContent = ok ? "Copied ✓" : "Select and copy";
+  if (!ok) els.clipText.select();
+  setTimeout(() => (els.clipCopy.textContent = "Copy to this device"), 1500);
+});
+els.clipSend.addEventListener("click", () => sendClipboard(els.clipText.value));
 
 els.typeSend.addEventListener("click", () => {
   const text = els.typeText.value;

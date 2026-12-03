@@ -12,6 +12,7 @@ from aiohttp import web
 
 from . import __version__
 from .capture import MssSource, TestPatternSource
+from .clipboard import MemoryClipboard, detect, install_hint
 from .discovery import Advertiser
 from .input_control import try_create
 from .pairing import Pairing, lan_ip, terminal_qr
@@ -38,6 +39,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--clipboard", action="store_true",
+                   help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
                    help="let receivers control this machine's mouse/keyboard")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
@@ -83,7 +86,13 @@ def main(argv=None) -> int:
         allow_input=args.allow_input, adaptive=not args.no_adaptive, codec=args.codec)
     controller = try_create() if args.source == "screen" else None
     video_spec = None if args.codec == "jpeg" else pick_encoder(args.encoder)
-    server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec)
+    clipboard = None
+    if args.clipboard:
+        clipboard = detect() if args.source == "screen" else MemoryClipboard()
+        if clipboard is None:
+            print(f"  Clipboard sync is unavailable: {install_hint()}.", file=sys.stderr)
+    server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
+                              clipboard=clipboard)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -123,6 +132,8 @@ def main(argv=None) -> int:
     print(f"  Dashboard (this laptop only): {dashboard}")
     if args.allow_input:
         print("  Input from receivers is ENABLED.")
+    if clipboard:
+        print(f"  Clipboard sync is on ({clipboard.name}).")
     print("  Press Ctrl+C to stop.\n")
 
     app = server.build_app()

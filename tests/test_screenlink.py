@@ -8,6 +8,7 @@ from aiohttp.test_utils import TestServer
 from PIL import Image
 
 from screenlink.capture import Frame, StaticSource, TestPatternSource
+from screenlink.clipboard import MemoryClipboard
 from screenlink.encoder import FrameEncoder, tiles_to_rects
 from screenlink.pairing import Pairing
 from screenlink.protocol import (
@@ -96,9 +97,11 @@ def test_encoder_downscales_and_handles_bgrx():
 
 # ---------------------------------------------------------------- server
 @asynccontextmanager
-async def running(source=None, video_spec=None, **settings):
+async def running(source=None, video_spec=None, clipboard=None, **settings):
     srv = ScreenLinkServer(source or TestPatternSource(320, 240), Pairing(pin=PIN),
-                           StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec)
+                           StreamSettings(**{"fps": 60, **settings}), video_spec=video_spec,
+                           clipboard=clipboard)
+    srv.clip_poll = 0.05
     async with TestServer(srv.build_app()) as ts, ClientSession() as cs:
         srv.port = ts.port
         yield srv, ts, cs
@@ -334,3 +337,69 @@ def test_mdns_service_info():
     assert Advertiser("desk", "192.168.1.20", 8765, False).url == "http://desk.local:8765"
     # no LAN address -> nothing to announce, and no error
     assert asyncio.run(Advertiser("desk", "127.0.0.1", 8765, False).start()) is False
+
+
+# ---------------------------------------------------------------- clipboard
+async def _next_json(ws, type_, forbid=()):
+    while True:
+        msg = await ws.receive(timeout=5)
+        if msg.type == WSMsgType.TEXT:
+            data = msg.json()
+            assert data["type"] not in forbid, data
+            if data["type"] == type_:
+                return data
+        elif msg.type == WSMsgType.BINARY:
+            await ws.send_json({"type": "ack"})
+        else:
+            raise AssertionError(f"socket closed: {msg}")
+
+
+def test_clipboard_sync_both_ways():
+    async def go():
+        clip = MemoryClipboard("already there")
+        async with running(StaticSource(), clipboard=clip) as (_, ts, cs):
+            a, hello = await _connect(ts, cs)
+            b, _ = await _connect(ts, cs)
+            assert hello["clipboard"] is True
+
+            clip.text = "copied on the host"          # host -> every receiver
+            assert (await _next_json(a, "clipboard"))["text"] == "copied on the host"
+            assert (await _next_json(b, "clipboard"))["text"] == "copied on the host"
+
+            await a.send_json({"type": "clipboard", "text": "from receiver A"})
+            assert (await _next_json(b, "clipboard"))["text"] == "from receiver A"
+            assert clip.text == "from receiver A"
+            # A is not sent its own text back
+            await a.send_json({"type": "ping", "t": 1})
+            assert (await _next_json(a, "pong", forbid=("clipboard",)))["t"] == 1
+    asyncio.run(go())
+
+
+def test_clipboard_off_by_default():
+    async def go():
+        async with running(StaticSource()) as (_, ts, cs):
+            ws, hello = await _connect(ts, cs)
+            assert hello["clipboard"] is False
+            await ws.send_json({"type": "clipboard", "text": "ignored"})
+            await ws.send_json({"type": "ping", "t": 2})
+            assert (await _next_json(ws, "pong"))["t"] == 2
+    asyncio.run(go())
+
+
+def test_real_clipboard_round_trip():
+    import pytest
+
+    from screenlink.clipboard import detect
+    clip = detect()
+    if clip is None:
+        pytest.skip("no clipboard on this machine")
+    try:
+        before = clip.get()
+        clip.set("ScreenLink ✓ test")
+    except OSError as e:
+        pytest.skip(f"clipboard not usable here: {e}")
+    try:
+        assert clip.get() == "ScreenLink ✓ test"
+    finally:
+        if before:
+            clip.set(before)
