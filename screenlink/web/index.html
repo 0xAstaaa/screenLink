@@ -18,8 +18,14 @@
     <form id="login-form" class="card login-card" autocomplete="off">
       <div class="brand"><img src="/static/logo.svg" alt="" width="44" height="44"><h1>ScreenLink</h1></div>
       <p class="muted">Turn this device into an extra screen. Enter the PIN shown on the main laptop.</p>
+      <div id="trusted-row" class="trusted-row" hidden>
+        <span>✓ This device is trusted</span>
+        <button id="trusted-connect" type="button">Connect</button>
+        <button id="trusted-forget" type="button" class="secondary tiny" title="Ask for the PIN next time">Forget</button>
+      </div>
       <input id="pin" inputmode="numeric" pattern="[0-9]*" maxlength="6" placeholder="000000" aria-label="PIN" required>
       <label class="check"><input id="auto-fs" type="checkbox" checked> Go full screen after connecting</label>
+      <label class="check"><input id="remember" type="checkbox" checked> Remember this device (no PIN next time)</label>
       <button type="submit" id="connect-btn">Connect</button>
       <p id="login-error" class="error" role="alert"></p>
       <p class="muted small">Tip: scanning the QR code on the main laptop logs in automatically.</p>
