@@ -41,6 +41,10 @@
       <p id="identify-text">Monitor 1</p>
     </div>
     <div id="banner" hidden>Connection lost, reconnecting…</div>
+    <div id="toast" role="status" aria-live="polite" hidden>
+      <span id="toast-text"></span>
+      <button id="toast-copy" type="button" class="tiny" hidden>Copy</button>
+    </div>
     <button id="fs-prompt" type="button" hidden>Tap to go full screen</button>
     <button id="zoom-reset" type="button" class="secondary" hidden title="Reset zoom">⤢ <span id="zoom-label">100%</span></button>
 
@@ -97,6 +101,14 @@
         <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
         <button id="type-send" type="button">Send text</button>
       </div>
+      <div id="clip-box" hidden>
+        <label for="clip-text">Shared clipboard</label>
+        <textarea id="clip-text" rows="3" placeholder="Copy text on the main laptop and it shows up here. Type or paste here to send it there."></textarea>
+        <div class="row">
+          <button id="clip-copy" type="button" class="secondary">Copy to this device</button>
+          <button id="clip-send" type="button">Send to main laptop</button>
+        </div>
+      </div>
       <details class="tips">
         <summary>Gestures and shortcuts</summary>
         <ul>
@@ -104,6 +116,7 @@
           <li><b>Ctrl + scroll</b> (⌘ + scroll on Mac) to zoom with a mouse.</li>
           <li><b>Tap</b> to click, <b>long-press</b> to right-click (when control is on).</li>
           <li><b>F</b> toggles full screen (when control is off).</li>
+          <li>With clipboard sync on, <b>Ctrl + V</b> pastes this device's clipboard on the main laptop, and text copied there arrives here.</li>
           <li>Quality drops automatically on a slow network, and the picture sharpens when the screen is still.</li>
         </ul>
       </details>
