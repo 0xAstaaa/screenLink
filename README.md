@@ -83,6 +83,9 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
   and **Ctrl+V** on the receiver pastes the receiver's clipboard on the main laptop. The Settings panel has
   a shared clipboard box too, for phones and browsers that block clipboard access.
+- **Mac ⇄ PC shortcuts:** with a Mac on one side and Windows/Linux on the other, ⌘C/⌘V/⌘Z become Ctrl+C/V/Z
+  (and the other way round), so shortcuts do what you expect. In full screen on Chrome/Edge, system shortcuts such as
+  Alt+Tab go to the main laptop too. Can be turned off in Settings.
 - **Remote control:** mouse, wheel and keyboard, plus "type text" for tablets and phones. Control is per device:
   a receiver taps **Ask to control** in Settings, and you click **Allow** (or later **Revoke**) next to it on the dashboard.
   `--allow-input` gives it to every device straight away.

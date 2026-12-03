@@ -129,6 +129,7 @@ def test_stream_after_auth():
         async with running() as (_, ts, cs):
             ws, hello = await _connect(ts, cs, monitor=1)
             assert hello["type"] == "hello" and hello["monitor"]["index"] == 1
+            assert hello["hostOs"] in ("windows", "mac", "linux")
             assert len(hello["monitors"]) == 2
             first = await _next_update(ws)
             assert first.is_key and (first.width, first.height) == (320, 240)
