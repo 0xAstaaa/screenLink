@@ -50,6 +50,7 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--webrtc` | Offer WebRTC (UDP) video, smoother on busy Wi-Fi. Receivers fall back to the WebSocket by themselves |
 | `--audio` | Stream this laptop's sound. Receivers switch it on with the 🔇 button |
 | `--audio-device NAME` | Record a specific device instead of the speakers (needed on macOS, e.g. `"BlackHole 2ch"`) |
 | `--tray` | Run with an icon in the system tray instead of a terminal: PIN, dashboard, copy link, new PIN, pause, quit |
@@ -65,6 +66,10 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **H.264 video** (with `--https`): the screen is sent as real video, using your GPU's encoder
   (NVIDIA, Intel, AMD or Apple) when available and x264 otherwise, and decoded by the browser's
   hardware decoder. A scrolling 1080p terminal needs about **0.25 Mb/s instead of about 9.6 Mb/s** with JPEG tiles.
+- **WebRTC** (`--webrtc`): the picture can travel over UDP instead of the WebSocket. On busy or lossy Wi-Fi a
+  lost packet then costs a small glitch instead of freezing everything behind it (which is what TCP does).
+  Works on plain http pages too. If WebRTC can't connect within a few seconds, the receiver quietly goes back
+  to the WebSocket. Settings → *Connection* turns it off per device.
 - **Fast updates without H.264:** only the parts of the screen that changed are sent as JPEG tiles.
   Typing uses about 20× less bandwidth than sending whole frames.
 - **Smooth cursor:** the pointer has its own 100 Hz channel, so it glides onto the second screen
@@ -143,6 +148,9 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
   a WebSocket, then gets updates. Flow control allows at most 2 updates in flight: on a slow link
   the host waits and captures a fresher frame instead of queueing old ones, so lag never builds up.
 - The cursor position is sent separately (capture usually leaves out the pointer) and drawn by the receiver.
+- `screenlink/webrtc.py` (with `--webrtc`) answers a WebRTC offer that arrives on the WebSocket, using aiortc, and
+  streams the monitor as a video track over UDP. Only host candidates are used (no STUN server), since both
+  laptops share a network. The receiver draws the video onto the same canvas, so zoom and input work unchanged.
 - `screenlink/dashboard.py` serves the host dashboard, only to the host machine itself.
 - `screenlink/discovery.py` announces `NAME.local` with mDNS. `screenlink/tls.py` creates the `--https` certificate.
 - `screenlink/clipboard.py` reads and writes the host clipboard (Win32 API, `pbcopy`/`pbpaste`,
@@ -190,7 +198,7 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [x] MVP: JPEG over WebSocket, PIN/QR pairing, cursor overlay, remote input, multiple receivers
 - [x] Changed-region updates, adaptive quality, 100 Hz cursor, host dashboard, receiver settings
 - [x] H.264 video with hardware encoders (NVENC, Quick Sync, AMF, VideoToolbox) and x264
-- [ ] WebRTC transport (UDP) for even lower latency on busy Wi-Fi
+- [x] WebRTC transport (UDP) for even lower latency on busy Wi-Fi
 - [x] HTTPS with a self-signed certificate and fingerprint check (`--https`)
 - [x] Auto-discovery (mDNS): open `screenlink.local` instead of an IP address
 - [x] Touch gestures, zoom/pan, identify monitors, live monitor map, connection bars

@@ -42,6 +42,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--max-width", type=int, default=1920,
                    help="downscale frames wider than this (0 = never)")
     p.add_argument("--pin", default=None, help="fixed 6-digit PIN (default: random)")
+    p.add_argument("--webrtc", action="store_true",
+                   help="offer WebRTC (UDP) video, smoother on busy Wi-Fi (falls back to the WebSocket)")
     p.add_argument("--audio", action="store_true",
                    help="stream this laptop's sound to receivers (they turn it on with the speaker button)")
     p.add_argument("--audio-device", metavar="NAME", default=None,
@@ -107,6 +109,12 @@ def main(argv=None) -> int:
         clipboard = detect() if args.source == "screen" else MemoryClipboard()
         if clipboard is None:
             print(f"  Clipboard sync is unavailable: {install_hint()}.", file=sys.stderr)
+    webrtc = False
+    if args.webrtc:
+        from .webrtc import available as webrtc_available
+        webrtc = webrtc_available()
+        if not webrtc:
+            print("  WebRTC needs aiortc: pip install aiortc", file=sys.stderr)
     audio = None
     if args.audio:
         from .audio import AudioHub, LoopbackSource, ToneSource
@@ -121,7 +129,8 @@ def main(argv=None) -> int:
         devices.clear()
         print("  Forgot all trusted devices.")
     server = ScreenLinkServer(source, pairing, settings, controller, video_spec=video_spec,
-                              clipboard=clipboard, audio=audio, files=files, devices=devices)
+                              clipboard=clipboard, webrtc=webrtc, audio=audio,
+                              files=files, devices=devices)
     server.port = args.port
     ssl_context = None
     if args.https:
@@ -163,6 +172,8 @@ def main(argv=None) -> int:
         print("  Input from receivers is ENABLED.")
     if clipboard:
         print(f"  Clipboard sync is on ({clipboard.name}).")
+    if webrtc:
+        print("  WebRTC is on: receivers get the picture over UDP when their browser allows it.")
     if audio:
         what = "a test tone" if args.source == "test" and not args.audio_device else \
             (args.audio_device or "this laptop's speakers")

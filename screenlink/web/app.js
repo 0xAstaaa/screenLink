@@ -13,6 +13,7 @@ const els = {
   identify: $("identify"), identifyNum: $("identify-num"), identifyText: $("identify-text"),
   zoomReset: $("zoom-reset"), zoomLabel: $("zoom-label"), zoomIn: $("zoom-in"), zoomOut: $("zoom-out"),
   zoomOutLabel: $("zoom-out-label"),
+  rtcVideo: $("rtc-video"), transport: $("transport"), transportRow: $("transport-row"),
   soundBtn: $("sound-btn"), volume: $("volume"), volumeOut: $("volume-out"), volumeRow: $("volume-row"),
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
@@ -45,7 +46,7 @@ const codecSupport = (async () => {
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
 const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto",
-  sound: false, volume: 80, keyMap: "auto", remember: true };
+  transport: "auto", sound: false, volume: 80, keyMap: "auto", remember: true };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
 const TOKEN_KEY = "screenlink.token";
 function loadToken() { try { return localStorage.getItem(TOKEN_KEY); } catch { return null; } }
@@ -116,6 +117,8 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "rtc-answer") rtc.pc?.setRemoteDescription({ type: "answer", sdp: msg.sdp }).catch((e) => rtcFallback(e));
+    else if (msg.type === "rtc-error") rtcFallback(msg.message);
     else if (msg.type === "paused") els.paused.hidden = !msg.paused;
     else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
@@ -126,6 +129,7 @@ function connect() {
   ws.onclose = () => {
     if (state.ws !== ws) return;
     state.ws = null;
+    stopRtc(false);  // the host closes its side with the WebSocket
     if (!state.wantConnected) return;
     // Keep the last picture on screen (dimmed) while we reconnect.
     els.viewer.classList.add("offline");
@@ -151,6 +155,9 @@ function onHello(msg) {
   state.filesKey = msg.files ? msg.key : null;
   els.filesBox.hidden = !msg.files;
   setCodec(msg);
+  state.hostWebrtc = !!msg.webrtc;
+  els.transportRow.hidden = !state.hostWebrtc;
+  if (rtcWanted()) startRtc();
   audio.hostCodecs = msg.audio || [];
   els.soundBtn.hidden = !audio.hostCodecs.length;
   els.volumeRow.hidden = !audio.hostCodecs.length;
@@ -429,7 +436,8 @@ setInterval(() => {
     const kbps = Math.round((state.bytes * 8) / 1000);
     const parts = [fps === 0 ? "idle" : `${fps} fps`, kbps >= 1000 ? `${(kbps / 1000).toFixed(1)} Mb/s` : `${kbps} kb/s`];
     if (state.rtt != null) parts.push(`${Math.round(state.rtt)} ms`);
-    if (state.codec === "h264") parts.push("H.264");
+    if (rtc.active) parts.push("WebRTC");
+    else if (state.codec === "h264") parts.push("H.264");
     else if (state.quality) parts.push(`q${state.quality}`);
     els.stats.textContent = parts.join(" · ");
   }
@@ -798,6 +806,7 @@ function syncPanel() {
   els.showStats.checked = prefs.showStats;
   els.autoFs.checked = prefs.autoFullscreen;
   els.codec.value = prefs.codec;
+  els.transport.value = prefs.transport;
   els.volume.value = prefs.volume; els.volumeOut.textContent = `${prefs.volume}%`;
   els.keyMap.value = prefs.keyMap;
 }
@@ -838,6 +847,105 @@ async function updateCodecHint() {
   els.codecHint.textContent = hint;
   els.codecHint.hidden = !hint;
 }
+
+// ------------------------------------------------------------------ WebRTC
+// The host can send the picture over WebRTC (UDP): on lossy Wi-Fi a lost packet then
+// costs a glitch instead of stalling everything behind it, as TCP does. Frames from the
+// hidden <video> are drawn onto the same canvas, so zoom, cursor and input work unchanged.
+const rtc = { pc: null, active: false, timer: null, bytes: 0 };
+
+// WebRTC bytes don't pass through the WebSocket, so count them from the connection's stats.
+setInterval(async () => {
+  if (!rtc.active || !rtc.pc) return;
+  try {
+    let total = 0;
+    (await rtc.pc.getStats()).forEach((r) => { if (r.type === "inbound-rtp" && r.kind === "video") total += r.bytesReceived; });
+    if (rtc.bytes) state.bytes += Math.max(0, total - rtc.bytes);
+    rtc.bytes = total;
+  } catch { /* closed meanwhile */ }
+}, 1000);
+
+function rtcWanted() { return state.hostWebrtc && prefs.transport !== "ws" && !!window.RTCPeerConnection; }
+
+function waitIce(pc, ms) {
+  if (pc.iceGatheringState === "complete") return Promise.resolve();
+  return new Promise((resolve) => {
+    const t = setTimeout(resolve, ms);
+    pc.addEventListener("icegatheringstatechange", () => {
+      if (pc.iceGatheringState === "complete") { clearTimeout(t); resolve(); }
+    });
+  });
+}
+
+async function startRtc() {
+  stopRtc(false);
+  const pc = new RTCPeerConnection({ iceServers: [] });  // same network: no STUN needed
+  rtc.pc = pc;
+  const tr = pc.addTransceiver("video", { direction: "recvonly" });
+  try {  // prefer H.264: hardware-decoded almost everywhere
+    const codecs = RTCRtpReceiver.getCapabilities?.("video")?.codecs || [];
+    const h264 = codecs.filter((c) => /h264/i.test(c.mimeType));
+    if (h264.length && tr.setCodecPreferences) tr.setCodecPreferences([...h264, ...codecs.filter((c) => !h264.includes(c))]);
+  } catch { /* keep the browser's order */ }
+  pc.ontrack = (e) => {
+    els.rtcVideo.srcObject = e.streams[0] || new MediaStream([e.track]);
+    els.rtcVideo.play().catch(() => {});
+    drawRtcFrames(pc);
+  };
+  pc.onconnectionstatechange = () => {
+    if (rtc.pc === pc && ["failed", "closed"].includes(pc.connectionState)) rtcFallback(`connection ${pc.connectionState}`);
+  };
+  try {
+    await pc.setLocalDescription(await pc.createOffer());
+    await waitIce(pc, 2000);
+    if (rtc.pc !== pc) return;
+    send({ type: "rtc-offer", sdp: pc.localDescription.sdp });
+  } catch (e) { rtcFallback(e); return; }
+  rtc.timer = setTimeout(() => { if (rtc.pc === pc && !rtc.active) rtcFallback("no video within 8 s"); }, 8000);
+}
+
+function drawRtcFrames(pc) {
+  const v = els.rtcVideo;
+  const draw = () => {
+    if (rtc.pc !== pc) return;
+    const w = v.videoWidth, h = v.videoHeight;
+    if (w && h) {
+      if (els.canvas.width !== w || els.canvas.height !== h) { els.canvas.width = w; els.canvas.height = h; fitCanvas(); }
+      ctx.drawImage(v, 0, 0, w, h);
+      state.updates += 1;
+      gotFirstPicture();
+      if (!rtc.active) {  // video flows: tell the host to stop sending frames on the WebSocket
+        rtc.active = true;
+        clearTimeout(rtc.timer);
+        send({ type: "transport", value: "webrtc" });
+      }
+    }
+    if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
+  };
+  if (v.requestVideoFrameCallback) v.requestVideoFrameCallback(draw); else requestAnimationFrame(draw);
+}
+
+function stopRtc(tellHost) {
+  clearTimeout(rtc.timer);
+  const wasActive = rtc.active;
+  rtc.active = false;
+  rtc.bytes = 0;
+  if (rtc.pc) { rtc.pc.close(); rtc.pc = null; }
+  els.rtcVideo.srcObject = null;
+  if (tellHost && (wasActive || tellHost === "always")) send({ type: "transport", value: "ws" });
+}
+
+function rtcFallback(reason) {
+  if (!rtc.pc) return;
+  console.warn("WebRTC unavailable, using the WebSocket:", reason);
+  stopRtc("always");
+}
+
+els.transport.addEventListener("change", () => {
+  prefs.transport = els.transport.value;
+  savePrefs();
+  if (rtcWanted()) startRtc(); else stopRtc("always");
+});
 
 // ------------------------------------------------------------------ sound
 // 20 ms packets are scheduled back to back on an AudioContext, ~60 ms ahead.

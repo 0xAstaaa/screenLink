@@ -15,6 +15,7 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  WebRTC (optional, see webrtc.py): rtc-offer / rtc-answer / transport messages
   receiver -> {"type": "audio", "on": bool, "codec": "opus"|"pcm"}   start/stop sound (see audio.py)
   host     -> binary audio packets (kind 3, see protocol.py) while sound is on
   host     -> {"type": "paused", "paused": bool}     sharing paused/resumed on the host (also in hello)
@@ -162,6 +163,8 @@ class Session:
     video_sig: int | None = None
     video_reset: bool = False      # set from the event loop, applied by the encode thread
     video_label: str = ""
+    transport: str = "ws"            # "webrtc" once the receiver gets video over WebRTC
+    pc: object | None = None         # aiortc RTCPeerConnection
     audio_task: asyncio.Task | None = None
     control: bool = False            # may this receiver send mouse/keyboard input?
     control_requested: bool = False
@@ -214,7 +217,8 @@ class Session:
             "resolution": f"{self.monitor.width}x{self.monitor.height}",
             "fps": round(self.stat_fps, 1), "kbps": round(self.stat_kbps),
             "quality": self.quality, "connectedFor": round(time.time() - self.connected_at),
-            "codec": f"H.264 · {self.video_label}" if self.codec == "h264" else "JPEG tiles",
+            "codec": "WebRTC (UDP)" if self.transport == "webrtc"
+            else f"H.264 · {self.video_label}" if self.codec == "h264" else "JPEG tiles",
             "control": self.control, "controlRequested": self.control_requested,
             "trusted": self.device_id is not None,
         }
@@ -224,6 +228,7 @@ class ScreenLinkServer:
     def __init__(self, source: Source, pairing: Pairing, settings: StreamSettings,
                  controller: InputController | None = None, video_spec: EncoderSpec | None = None,
                  clipboard: Clipboard | None = None,
+                 webrtc: bool = False,
                  audio: AudioHub | None = None,
                  files: FileStore | None = None,
                  devices: TrustedDevices | None = None):
@@ -239,6 +244,7 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.webrtc = webrtc                   # offer the WebRTC transport
         self.audio = audio                     # sound streaming, when enabled
         self.paused = False                    # host paused sharing: receivers keep the last picture
         self.listeners: list = []              # callables(event: str, session) for the tray app
@@ -325,6 +331,35 @@ class ScreenLinkServer:
             return
         log.info("Clipboard from receiver #%d (%d characters)", s.id, len(text))
         await self._broadcast_clipboard(text, origin=s)
+
+    # ---------------------------------------------------------------- WebRTC
+    async def _rtc_offer(self, s: Session, sdp: str) -> None:
+        from . import webrtc
+        await self._close_rtc(s)
+        try:
+            s.pc, answer = await webrtc.answer(self, s, sdp)
+        except Exception as e:
+            log.warning("WebRTC setup failed for receiver #%d: %s", s.id, e)
+            await s.ws.send_json({"type": "rtc-error", "message": str(e)})
+            return
+        await s.ws.send_json({"type": "rtc-answer", "sdp": answer})
+
+    async def _set_transport(self, s: Session, value) -> None:
+        if value == "webrtc" and s.pc is not None and s.pc.connectionState == "connected":
+            s.transport = "webrtc"
+            log.info("Receiver #%d now gets video over WebRTC", s.id)
+        elif value == "ws":
+            await self._close_rtc(s)
+
+    async def _close_rtc(self, s: Session) -> None:
+        if s.transport == "webrtc":
+            s.transport = "ws"
+            s.force_key = True
+            s.encoder.reset()
+            s.video_reset = True
+        if s.pc is not None:
+            pc, s.pc = s.pc, None
+            await pc.close()
 
     # ---------------------------------------------------------------- audio
     async def _set_audio(self, s: Session, on: bool, codec: str) -> None:
@@ -534,6 +569,7 @@ class ScreenLinkServer:
             "input": session.control,
             "canControl": self.controller is not None,
             "clipboard": self.clipboard is not None,
+            "webrtc": self.webrtc,
             "audio": self.audio.codecs() if self.audio else [],
             "files": self.files is not None,
             **({"key": session.key} if self.files else {}),
@@ -563,6 +599,7 @@ class ScreenLinkServer:
             for t in tasks:
                 t.cancel()
             self.sessions.pop(session.id, None)
+            await self._close_rtc(session)
             if session.audio_task:
                 await self._set_audio(session, False, "")
             if self.files:
@@ -586,6 +623,10 @@ class ScreenLinkServer:
             await self._renegotiate(s)
         elif kind == "clipboard" and self.clipboard:
             await self._receive_clipboard(s, ev.get("text"))
+        elif kind == "rtc-offer" and self.webrtc:
+            await self._rtc_offer(s, str(ev.get("sdp", "")))
+        elif kind == "transport":
+            await self._set_transport(s, ev.get("value"))
         elif kind == "audio" and self.audio:
             await self._set_audio(s, bool(ev.get("on")), str(ev.get("codec", "pcm")))
         elif kind == "request-control" and self.controller and not s.control:
@@ -670,6 +711,9 @@ class ScreenLinkServer:
                 started = time.monotonic()
                 interval = 1.0 / s.fps
 
+                if s.transport == "webrtc":  # the picture goes over WebRTC instead
+                    await asyncio.sleep(0.1)
+                    continue
                 if s.flow.full:
                     await s.flow.wait()
                     # Waited longer than a frame for the receiver: the link is the bottleneck.
