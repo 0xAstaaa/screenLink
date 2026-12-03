@@ -19,6 +19,7 @@ dependencies = [
     "zeroconf>=0.130",
     "cryptography>=42",
     "av>=12",
+    "jeepney>=0.8; sys_platform == 'linux'",
 ]
 
 [project.optional-dependencies]
