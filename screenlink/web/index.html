@@ -40,10 +40,12 @@
       <div class="identify-num" id="identify-num">1</div>
       <p id="identify-text">Monitor 1</p>
     </div>
+    <div id="dropzone" class="overlay-center" hidden><div class="drop-card">⇪<p>Drop to send to the main laptop</p></div></div>
     <div id="banner" hidden>Connection lost, reconnecting…</div>
     <div id="toast" role="status" aria-live="polite" hidden>
       <span id="toast-text"></span>
       <button id="toast-copy" type="button" class="tiny" hidden>Copy</button>
+      <a id="toast-download" class="button tiny" hidden download>Download</a>
     </div>
     <button id="fs-prompt" type="button" hidden>Tap to go full screen</button>
     <button id="zoom-reset" type="button" class="secondary" hidden title="Reset zoom">⤢ <span id="zoom-label">100%</span></button>
@@ -100,6 +102,12 @@
         <label for="type-text">Type text on the main laptop</label>
         <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
         <button id="type-send" type="button">Send text</button>
+      </div>
+      <div id="files-box" hidden>
+        <label>Files</label>
+        <button id="files-btn" type="button" class="secondary">Send files to the main laptop…</button>
+        <input id="files-input" type="file" multiple hidden>
+        <p class="muted small">Or drag files onto the screen. Files sent from the main laptop appear here as a download.</p>
       </div>
       <div id="clip-box" hidden>
         <label for="clip-text">Shared clipboard</label>

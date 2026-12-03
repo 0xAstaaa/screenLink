@@ -56,7 +56,17 @@
       <p class="muted small">Remote mouse and keyboard: <strong id="input-state">…</strong>
         · Clipboard sync: <strong id="clip-state">…</strong></p>
     </section>
+    <section class="card" id="files-card" hidden>
+      <div class="section-head">
+        <h2>Received files</h2>
+        <button id="open-downloads" type="button" class="secondary">Open folder</button>
+      </div>
+      <p class="muted small">Saved in <code id="files-folder"></code>. To send a file to a device, use <strong>Send file</strong> next to it above.</p>
+      <p id="files-empty" class="muted">Nothing yet. Drag a file onto a receiver's screen to send it here.</p>
+      <ul id="files-list" class="files-list"></ul>
+    </section>
   </main>
+  <input id="send-input" type="file" hidden>
   <script src="/static/host.js"></script>
 </body>
 </html>

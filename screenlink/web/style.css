@@ -109,7 +109,14 @@ input[type=range] { width: 100%; accent-color: var(--accent); }
   max-height: calc(100% - 86px); overflow: auto; padding: 18px; gap: 12px;
   background: rgba(18, 22, 30, .92); box-shadow: 0 20px 50px rgba(0, 0, 0, .55); animation: slide-in .18s ease-out; }
 @keyframes slide-in { from { opacity: 0; transform: translateY(-6px); } }
-#type-box, #clip-box { display: grid; gap: 6px; }
+#type-box, #clip-box, #files-box { display: grid; gap: 6px; }
+a.button { display: inline-block; text-decoration: none; color: #fff; font-weight: 600; cursor: pointer;
+  padding: 4px 12px; border-radius: 99px; font-size: 13px; white-space: nowrap;
+  background: linear-gradient(135deg, var(--accent), #8b6cff); }
+#dropzone { background: rgba(10, 14, 22, .7); z-index: 6; pointer-events: none; }
+.drop-card { padding: 36px 48px; border: 2px dashed var(--accent); border-radius: 20px; text-align: center;
+  font-size: 48px; color: var(--accent); background: rgba(91, 140, 255, .08); }
+.drop-card p { font-size: 18px; color: var(--text); margin: 8px 0 0; }
 #clip-box .row { display: flex; gap: 6px; flex-wrap: wrap; }
 .zoom-row { display: flex; align-items: center; gap: 8px; }
 .zoom-row span { flex: 1; }
@@ -198,3 +205,7 @@ th { color: var(--muted); font-weight: 500; }
   .wide-only { display: none; }
   #panel { top: auto; bottom: 12px; right: 12px; max-height: 70%; }
 }
+.files-list { list-style: none; padding: 0; margin: 8px 0 0; display: grid; gap: 6px; }
+.files-list li { padding: 8px 12px; border: 1px solid var(--border); border-radius: 10px; color: var(--muted); }
+.files-list strong { color: var(--text); }
+td.actions { display: flex; gap: 6px; }
