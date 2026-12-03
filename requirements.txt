@@ -6,6 +6,7 @@ qrcode>=7.4
 pynput>=1.7
 zeroconf>=0.130
 cryptography>=42
+cryptography<51; python_version < "3.11"
 av>=12
 aiortc>=1.9
 soundcard>=0.4

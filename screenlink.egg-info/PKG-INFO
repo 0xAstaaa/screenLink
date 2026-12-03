@@ -15,6 +15,7 @@ Requires-Dist: qrcode>=7.4
 Requires-Dist: pynput>=1.7
 Requires-Dist: zeroconf>=0.130
 Requires-Dist: cryptography>=42
+Requires-Dist: cryptography<51; python_version < "3.11"
 Requires-Dist: av>=12
 Requires-Dist: aiortc>=1.9
 Requires-Dist: soundcard>=0.4
