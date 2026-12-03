@@ -7,6 +7,16 @@ let lastUrl = "";
 let mapKey = "";
 const tiles = new Map(); // monitor index -> { el, img, chips }
 
+function controlButton(r, canControl) {
+  if (!canControl) return "—";
+  const b = el("button", { type: "button", className: r.control ? "tiny" : "secondary tiny" });
+  b.textContent = r.control ? "On · revoke" : r.controlRequested ? "✋ Allow" : "Allow";
+  if (r.controlRequested && !r.control) b.classList.add("asking");
+  b.title = r.control ? "Stop this device controlling the mouse and keyboard" : "Let this device control the mouse and keyboard";
+  b.onclick = () => action(`/host/api/control/${r.id}?allow=${r.control ? 0 : 1}`).then(refresh).catch(() => {});
+  return b;
+}
+
 function fmtKbps(k) { return k >= 1000 ? `${(k / 1000).toFixed(1)} Mb/s` : `${k} kb/s`; }
 function fmtAge(s) {
   if (s < 60) return `${s}s`;
@@ -89,7 +99,8 @@ function render(st) {
   if (st.localName) $("local-name").textContent = st.localName;
   $("https-badge").hidden = !st.https;
   if (st.fingerprint) $("https-badge").title = `Certificate SHA-256:\n${st.fingerprint}`;
-  $("input-state").textContent = st.input ? "allowed" : "off (start with --allow-input to enable)";
+  $("input-state").textContent = !st.canControl ? "not available on this host"
+    : st.input ? "every new device gets it (--allow-input)" : "only devices you allow below";
   $("clip-state").textContent = st.clipboard ? "on" : "off (start with --clipboard to enable)";
 
   const key = JSON.stringify(st.monitors);
@@ -105,7 +116,7 @@ function render(st) {
       el("td", { textContent: `${r.monitor} (${r.resolution})` }), el("td", { textContent: r.codec }),
       el("td", { textContent: r.fps }),
       el("td", { textContent: fmtKbps(r.kbps) }), el("td", { textContent: r.codec.startsWith("H.264") ? "auto" : r.quality }),
-      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, b));
+      el("td", { textContent: fmtAge(r.connectedFor) }), el("td", {}, controlButton(r, st.canControl)), el("td", {}, b));
   });
   document.querySelector("#receivers tbody").replaceChildren(...rows);
   renderDevices(st.devices || []);

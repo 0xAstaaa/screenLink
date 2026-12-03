@@ -45,7 +45,8 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--clipboard", action="store_true",
                    help="sync copied text between this laptop and receivers")
     p.add_argument("--allow-input", action="store_true",
-                   help="let receivers control this machine's mouse/keyboard")
+                   help="give every new receiver mouse/keyboard control "
+                        "(otherwise allow devices one by one on the dashboard)")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
                    help="'test' streams an animated pattern instead of the real screen")
     p.add_argument("--https", action="store_true",

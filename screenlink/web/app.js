@@ -16,6 +16,7 @@ const els = {
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  controlBox: $("control-box"), requestControl: $("request-control"),
   clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
   toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"),
 };
@@ -109,6 +110,7 @@ function connect() {
     else if (msg.type === "monitor") { setMonitor(msg.monitor.index); showIdentify(msg.monitor.index, 1200); }
     else if (msg.type === "identify") showIdentify(msg.monitor, 2500);
     else if (msg.type === "codec") setCodec(msg);
+    else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
     else if (msg.type === "error") onAuthError(msg.message, msg.code);
   };
@@ -130,12 +132,11 @@ function onHello(msg) {
   if (msg.token) { state.token = msg.token; saveToken(msg.token); }
   state.retryDelay = 400;
   state.everConnected = true;
-  state.inputAllowed = msg.input;
+  state.canControl = !!msg.canControl;
+  setControl(msg.input);
   state.rtt = null;
-  els.viewer.classList.toggle("input", msg.input);
   els.viewer.classList.remove("offline");
   els.banner.hidden = true;
-  els.typeBox.hidden = !msg.input;
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;
   setCodec(msg);
@@ -143,9 +144,27 @@ function onHello(msg) {
   setMonitor(msg.monitor.index);
   showViewer();
   els.waiting.hidden = state.gotPicture;
-  setStatus(msg.input ? "Connected · control on" : "Connected", "ok");
+  setStatus(connectedText(), "ok");
   requestWakeLock();
   if (state.fromLink && prefs.autoFullscreen && !document.fullscreenElement) els.fsPrompt.hidden = false;
+}
+
+function connectedText() { return state.inputAllowed ? "Connected · control on" : "Connected"; }
+
+function setControl(allowed) {
+  state.inputAllowed = !!allowed;
+  state.controlAsked = false;
+  els.viewer.classList.toggle("input", state.inputAllowed);
+  els.typeBox.hidden = !state.inputAllowed;
+  els.controlBox.hidden = state.inputAllowed || !state.canControl;
+  els.requestControl.disabled = false;
+  els.requestControl.textContent = "Ask to control the main laptop";
+}
+
+function onControl(allowed) {
+  setControl(allowed);
+  if (state.everConnected) setStatus(connectedText(), "ok");
+  showToast(allowed ? "You can now control the main laptop" : "The main laptop took back control");
 }
 
 function setCodec(msg) {
@@ -616,6 +635,12 @@ els.clipCopy.addEventListener("click", async () => {
   setTimeout(() => (els.clipCopy.textContent = "Copy to this device"), 1500);
 });
 els.clipSend.addEventListener("click", () => sendClipboard(els.clipText.value));
+
+els.requestControl.addEventListener("click", () => {
+  send({ type: "request-control" });
+  els.requestControl.disabled = true;
+  els.requestControl.textContent = "Asked: allow it on the main laptop's dashboard";
+});
 
 els.typeSend.addEventListener("click", () => {
   const text = els.typeText.value;

@@ -39,7 +39,7 @@ when asked (for private networks).
 |---|---|
 | `--list-monitors` | Show the monitors the host can share |
 | `--monitor N` | Share monitor N by default (default: the last one, usually the virtual one) |
-| `--allow-input` | Let the second laptop control the mouse and keyboard on its screen |
+| `--allow-input` | Give every new receiver mouse and keyboard control. Without it, you allow devices one by one on the dashboard |
 | `--clipboard` | Sync copied text both ways between the laptops (Linux hosts need `xclip`, or `wl-clipboard` on Wayland) |
 | `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
 | `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
@@ -78,7 +78,9 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
   and **Ctrl+V** on the receiver pastes the receiver's clipboard on the main laptop. The Settings panel has
   a shared clipboard box too, for phones and browsers that block clipboard access.
-- **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
+- **Remote control:** mouse, wheel and keyboard, plus "type text" for tablets and phones. Control is per device:
+  a receiver taps **Ask to control** in Settings, and you click **Allow** (or later **Revoke**) next to it on the dashboard.
+  `--allow-input` gives it to every device straight away.
 - **Touch and zoom:** pinch to zoom and drag to pan on tablets and phones, Ctrl/⌘ + scroll to zoom with a mouse.
   Tap to click, long-press to right-click.
 - **Identify:** flash each receiver's monitor number on screen, handy when several laptops are connected.

@@ -56,6 +56,7 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "pin": server.pairing.pin,
             "monitors": [m.to_dict() for m in server.source.monitors()],
             "input": bool(server.settings.allow_input and server.controller),
+            "canControl": server.controller is not None,
             "clipboard": server.clipboard.name if server.clipboard else None,
             "https": server.scheme == "https",
             "fingerprint": server.fingerprint,
@@ -74,6 +75,11 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
 
     async def kick(request: web.Request):
         ok = server.kick(int(request.match_info["sid"]))
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    async def control(request: web.Request):
+        allow = request.query.get("allow") == "1"
+        ok = await server.set_control(int(request.match_info["sid"]), allow)
         return web.json_response({"ok": ok}, status=200 if ok else 404)
 
     async def forget(request: web.Request):
@@ -98,4 +104,5 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     app.router.add_get("/host/qr.svg", guard(qr))
     app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))
     app.router.add_post("/host/api/kick/{sid:\\d+}", guard(kick, action=True))
+    app.router.add_post("/host/api/control/{sid:\\d+}", guard(control, action=True))
     app.router.add_post("/host/api/forget/{did:[0-9a-f]+}", guard(forget, action=True))
