@@ -96,6 +96,14 @@
         <button id="zoom-in" type="button" class="secondary tiny" aria-label="Zoom in">+</button>
       </div>
       <label class="check"><input id="show-stats" type="checkbox"> Show speed and latency</label>
+      <label>Shortcuts
+        <select id="key-map">
+          <option value="auto">Auto: swap ⌘ and Ctrl between Mac and PC</option>
+          <option value="swap">Always swap ⌘ and Ctrl</option>
+          <option value="off">Send keys as they are</option>
+        </select>
+      </label>
+      <p id="key-hint" class="muted small" hidden></p>
       <div id="type-box" hidden>
         <label for="type-text">Type text on the main laptop</label>
         <textarea id="type-text" rows="2" placeholder="Text to type…"></textarea>
@@ -116,6 +124,8 @@
           <li><b>Ctrl + scroll</b> (⌘ + scroll on Mac) to zoom with a mouse.</li>
           <li><b>Tap</b> to click, <b>long-press</b> to right-click (when control is on).</li>
           <li><b>F</b> toggles full screen (when control is off).</li>
+          <li>Mac ⇄ PC: <b>⌘C / ⌘V</b> on a Mac become <b>Ctrl+C / Ctrl+V</b> on a Windows or Linux host, and the other way round.</li>
+          <li>In full screen (Chrome, Edge) shortcuts like <b>Alt+Tab</b> go to the main laptop. Hold <b>Esc</b> to leave full screen.</li>
           <li>With clipboard sync on, <b>Ctrl + V</b> pastes this device's clipboard on the main laptop, and text copied there arrives here.</li>
           <li>Quality drops automatically on a slow network, and the picture sharpens when the screen is still.</li>
         </ul>

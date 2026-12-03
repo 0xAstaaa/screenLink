@@ -15,6 +15,7 @@ const els = {
   settingsBtn: $("settings-btn"), panel: $("panel"), preset: $("preset"), quality: $("quality"),
   qualityOut: $("quality-out"), fps: $("fps"), fpsOut: $("fps-out"), maxWidth: $("max-width"),
   showStats: $("show-stats"), codec: $("codec"), codecHint: $("codec-hint"), typeBox: $("type-box"), typeText: $("type-text"), typeSend: $("type-send"),
+  keyMap: $("key-map"), keyHint: $("key-hint"),
   clipBox: $("clip-box"), clipText: $("clip-text"), clipCopy: $("clip-copy"), clipSend: $("clip-send"),
   toast: $("toast"), toastText: $("toast-text"), toastCopy: $("toast-copy"),
 };
@@ -39,7 +40,7 @@ const codecSupport = (async () => {
 
 // ------------------------------------------------------------------ preferences
 const PREF_KEY = "screenlink.prefs";
-const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto" };
+const prefs = { preset: "balanced", ...PRESETS.balanced, showStats: true, autoFullscreen: true, codec: "auto", keyMap: "auto" };
 try { Object.assign(prefs, JSON.parse(localStorage.getItem(PREF_KEY) || "{}")); } catch { /* storage blocked */ }
 function savePrefs() { try { localStorage.setItem(PREF_KEY, JSON.stringify(prefs)); } catch { /* ignore */ } }
 function streamSettings() {
@@ -132,6 +133,8 @@ function onHello(msg) {
   state.clipboard = !!msg.clipboard;
   els.clipBox.hidden = !state.clipboard;
   setCodec(msg);
+  state.hostOs = msg.hostOs || null;
+  updateSwap();
   els.monitorSelect.replaceChildren(...msg.monitors.map((m) => new Option(`${m.index}: ${m.width}×${m.height}`, m.index)));
   setMonitor(msg.monitor.index);
   showViewer();
@@ -533,15 +536,66 @@ for (const type of ["keydown", "keyup"]) {
       return;
     }
     e.preventDefault();
-    sendInput({ kind: type, key: e.key });
+    sendKey(type, e.key);
   });
 }
+
+// ------------------------------------------------------------------ keyboard mapping
+const IS_MAC = /Mac|iPhone|iPad/.test(navigator.platform || navigator.userAgent);
+const down = new Set();    // keys we told the host are held
+const withMeta = new Set(); // keys pressed while ⌘ was held (macOS never sends their keyup)
+
+// ⌘ on a Mac does what Ctrl does on Windows/Linux, so translate between them.
+function mapKey(key) {
+  if (!state.swapCmd) return key;
+  if (IS_MAC && key === "Meta") return "Control";
+  if (!IS_MAC && key === "Control") return "Meta";
+  return key;
+}
+
+function sendKey(kind, key) {
+  const mapped = mapKey(key);
+  if (kind === "keydown") {
+    down.add(mapped);
+    if (IS_MAC && key !== "Meta" && down.has(mapKey("Meta"))) withMeta.add(mapped);
+  } else {
+    down.delete(mapped);
+    if (IS_MAC && key === "Meta") {  // release what macOS will never report as released
+      for (const k of withMeta) if (down.delete(k)) sendInput({ kind: "keyup", key: k });
+      withMeta.clear();
+    }
+  }
+  sendInput({ kind, key: mapped });
+}
+
+function releaseAllKeys() {
+  for (const k of down) sendInput({ kind: "keyup", key: k });
+  down.clear();
+  withMeta.clear();
+}
+window.addEventListener("blur", releaseAllKeys);  // no stuck Ctrl/Alt after switching windows
+
+function updateSwap() {
+  const differ = state.hostOs && (state.hostOs === "mac") !== IS_MAC;
+  state.swapCmd = prefs.keyMap === "swap" || (prefs.keyMap === "auto" && !!differ);
+  const hint = !state.hostOs ? "" : state.swapCmd
+    ? (IS_MAC ? "⌘ is sent as Ctrl, so ⌘C / ⌘V / ⌘Z work as usual." : "Ctrl is sent as ⌘, so Ctrl+C / Ctrl+V work as usual.")
+    : "Keys are sent as they are.";
+  els.keyHint.textContent = hint;
+  els.keyHint.hidden = !hint;
+}
+
+// In full screen, Chrome/Edge can capture system shortcuts (Alt+Tab, Win key, Esc) for the host.
+document.addEventListener("fullscreenchange", () => {
+  if (document.fullscreenElement && state.inputAllowed) navigator.keyboard?.lock?.().catch(() => {});
+  else navigator.keyboard?.unlock?.();
+});
 
 function finishPaste(key) {
   if (state.pastePending == null) return;
   clearTimeout(state.pastePending);
   state.pastePending = null;
-  sendInput({ kind: "keydown", key });
+  sendKey("keydown", key);
 }
 
 window.addEventListener("paste", (e) => {
@@ -636,6 +690,7 @@ function syncPanel() {
   els.showStats.checked = prefs.showStats;
   els.autoFs.checked = prefs.autoFullscreen;
   els.codec.value = prefs.codec;
+  els.keyMap.value = prefs.keyMap;
 }
 
 function settingsChanged() {
@@ -658,6 +713,7 @@ for (const [el, key] of [[els.quality, "quality"], [els.fps, "fps"], [els.maxWid
   });
   if (el.type === "range") el.addEventListener("change", settingsChanged);
 }
+els.keyMap.addEventListener("change", () => { prefs.keyMap = els.keyMap.value; savePrefs(); releaseAllKeys(); updateSwap(); });
 els.codec.addEventListener("change", () => { prefs.codec = els.codec.value; settingsChanged(); updateCodecHint(); });
 els.showStats.addEventListener("change", () => { prefs.showStats = els.showStats.checked; settingsChanged(); });
 els.autoFs.addEventListener("change", () => { prefs.autoFullscreen = els.autoFs.checked; savePrefs(); });
