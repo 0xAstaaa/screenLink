@@ -198,3 +198,4 @@ th { color: var(--muted); font-weight: 500; }
   .wide-only { display: none; }
   #panel { top: auto; bottom: 12px; right: 12px; max-height: 70%; }
 }
+#sound-btn.on { border-color: var(--accent); color: #cfe0ff; }
