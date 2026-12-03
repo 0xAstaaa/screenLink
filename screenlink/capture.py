@@ -35,6 +35,8 @@ class Frame:
 
 
 class Source:
+    cursor_in_picture = False  # True when captured frames already show the mouse pointer
+
     def monitors(self) -> list[Monitor]:
         raise NotImplementedError
 
