@@ -61,6 +61,7 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "fingerprint": server.fingerprint,
             "localName": server.advertiser.url if server.advertiser and server.advertiser.active else None,
             "receivers": [s.to_dict() for s in server.sessions.values()],
+            "devices": [d.public() for d in server.devices.list()],
         }, headers={"Cache-Control": "no-store"})
 
     async def qr(request: web.Request):
@@ -73,6 +74,10 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
 
     async def kick(request: web.Request):
         ok = server.kick(int(request.match_info["sid"]))
+        return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    async def forget(request: web.Request):
+        ok = server.forget_device(request.match_info["did"])
         return web.json_response({"ok": ok}, status=200 if ok else 404)
 
     async def thumb(request: web.Request):
@@ -93,3 +98,4 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     app.router.add_get("/host/qr.svg", guard(qr))
     app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))
     app.router.add_post("/host/api/kick/{sid:\\d+}", guard(kick, action=True))
+    app.router.add_post("/host/api/forget/{did:[0-9a-f]+}", guard(forget, action=True))
