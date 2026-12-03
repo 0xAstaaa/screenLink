@@ -40,6 +40,7 @@ when asked (for private networks).
 | `--list-monitors` | Show the monitors the host can share |
 | `--monitor N` | Share monitor N by default (default: the last one, usually the virtual one) |
 | `--allow-input` | Let the second laptop control the mouse and keyboard on its screen |
+| `--clipboard` | Sync copied text both ways between the laptops (Linux hosts need `xclip`, or `wl-clipboard` on Wayland) |
 | `--fps 60` / `--quality 75` / `--max-width 1920` | Default limits (each receiver can change them in its Settings panel) |
 | `--no-adaptive` | Keep quality fixed instead of lowering it on a slow network |
 | `--no-browser` | Don't open the host dashboard on start |
@@ -71,6 +72,9 @@ To use **several** laptops, open the link on each one and pick a different monit
   on screen (dimmed) and the receiver reconnects by itself.
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
   frame rate and bandwidth, plus a **Disconnect** button.
+- **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
+  and **Ctrl+V** on the receiver pastes the receiver's clipboard on the main laptop. The Settings panel has
+  a shared clipboard box too, for phones and browsers that block clipboard access.
 - **Remote control** (`--allow-input`): mouse, wheel and keyboard, plus "type text" for tablets and phones.
 - **Touch and zoom:** pinch to zoom and drag to pan on tablets and phones, Ctrl/⌘ + scroll to zoom with a mouse.
   Tap to click, long-press to right-click.
@@ -117,6 +121,8 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 - The cursor position is sent separately (capture usually leaves out the pointer) and drawn by the receiver.
 - `screenlink/dashboard.py` serves the host dashboard, only to the host machine itself.
 - `screenlink/discovery.py` announces `NAME.local` with mDNS. `screenlink/tls.py` creates the `--https` certificate.
+- `screenlink/clipboard.py` reads and writes the host clipboard (Win32 API, `pbcopy`/`pbpaste`,
+  `xclip`/`xsel` or `wl-clipboard`). With `--clipboard` the host checks it twice a second and sends new text to receivers.
 - `screenlink/input_control.py` replays the receiver's mouse and keyboard events with `pynput`
   (only with `--allow-input`).
 - `screenlink/web/` is the receiver: plain HTML/JS, with nothing to install.
@@ -127,6 +133,8 @@ Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a P
 - The PIN in a QR link sits in the URL `#fragment`, which browsers never send to servers or proxies.
 - The host dashboard only answers requests from the host machine itself, with a local `Host` header
   (this blocks DNS rebinding). Its buttons also require a custom header, so other websites can't trigger them.
+- Clipboard sync is **off** unless you start the host with `--clipboard`, since anything you copy
+  (passwords included) is sent to every connected receiver.
 - By default traffic is **unencrypted HTTP**, so use it only on networks you trust (home, your own hotspot).
 - With **`--https`**, everything is encrypted. ScreenLink creates a self-signed certificate once and
   reuses it, so browsers warn the first time ("Your connection is not private"). The host prints the
@@ -159,6 +167,6 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [x] Touch gestures, zoom/pan, identify monitors, live monitor map, connection bars
 - [x] Single-file executables (PyInstaller, built on release)
 - [ ] Wayland capture via PipeWire, macOS virtual display
-- [ ] Clipboard sync between the laptops
+- [x] Clipboard sync between the laptops (text)
 - [ ] Audio streaming
 - [ ] Tray app
