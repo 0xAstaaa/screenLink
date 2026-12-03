@@ -7,3 +7,4 @@ pynput>=1.7
 zeroconf>=0.130
 cryptography>=42
 av>=12
+soundcard>=0.4
