@@ -8,3 +8,5 @@ zeroconf>=0.130
 cryptography>=42
 av>=12
 aiortc>=1.9
+soundcard>=0.4
+pystray>=0.19
