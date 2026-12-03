@@ -57,6 +57,7 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
             "monitors": [m.to_dict() for m in server.source.monitors()],
             "input": bool(server.settings.allow_input and server.controller),
             "clipboard": server.clipboard.name if server.clipboard else None,
+            "paused": server.paused,
             "https": server.scheme == "https",
             "fingerprint": server.fingerprint,
             "localName": server.advertiser.url if server.advertiser and server.advertiser.active else None,
@@ -74,6 +75,10 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     async def kick(request: web.Request):
         ok = server.kick(int(request.match_info["sid"]))
         return web.json_response({"ok": ok}, status=200 if ok else 404)
+
+    async def pause(request: web.Request):
+        await server.set_paused(request.query.get("on") == "1")
+        return web.json_response({"paused": server.paused})
 
     async def thumb(request: web.Request):
         data = await asyncio.to_thread(server.thumbnail, int(request.match_info["idx"]))
@@ -93,3 +98,4 @@ def add_dashboard_routes(app: web.Application, server: ScreenLinkServer) -> None
     app.router.add_get("/host/qr.svg", guard(qr))
     app.router.add_post("/host/api/new-pin", guard(new_pin, action=True))
     app.router.add_post("/host/api/kick/{sid:\\d+}", guard(kick, action=True))
+    app.router.add_post("/host/api/pause", guard(pause, action=True))

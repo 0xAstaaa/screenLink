@@ -13,6 +13,7 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   receiver -> {"type": "monitor", "index": 2}         switch monitor without reconnecting
   host     -> {"type": "monitor", "monitor": {...}}
   receiver -> {"type": "ping", "t": 123.4}   host -> {"type": "pong", "t": 123.4}
+  host     -> {"type": "paused", "paused": bool}     sharing paused/resumed on the host (also in hello)
   both     -> {"type": "clipboard", "text": "..."}   (only with clipboard sync on; see hello)
 
 Video codec: the receiver lists what it can decode in auth ("codecs": ["h264", "jpeg"])
@@ -206,6 +207,8 @@ class ScreenLinkServer:
         self.fingerprint: str | None = None   # set in --https mode
         self.advertiser = None                 # discovery.Advertiser, if announcing NAME.local
         self.clipboard = clipboard             # host clipboard backend when sync is on
+        self.paused = False                    # host paused sharing: receivers keep the last picture
+        self.listeners: list = []              # callables(event: str, session) for the tray app
         self.clip_poll = CLIP_POLL
         self._clip_text: str | None = None     # last text seen on (or written to) the host clipboard
         self._clip_task: asyncio.Task | None = None
@@ -322,6 +325,25 @@ class ScreenLinkServer:
         img.save(buf, format="JPEG", quality=60)
         return buf.getvalue()
 
+    async def set_paused(self, paused: bool) -> None:
+        if paused == self.paused:
+            return
+        self.paused = paused
+        log.info("Sharing %s", "paused" if paused else "resumed")
+        for s in list(self.sessions.values()):
+            s.force_key = True  # resume with a full picture
+            try:
+                await s.ws.send_json({"type": "paused", "paused": paused})
+            except (ConnectionError, RuntimeError):
+                pass
+
+    def _emit(self, event: str, session: Session) -> None:
+        for listener in list(self.listeners):
+            try:
+                listener(event, session)
+            except Exception:  # a listener must never break streaming
+                log.debug("listener failed", exc_info=True)
+
     def kick(self, session_id: int) -> bool:
         s = self.sessions.get(session_id)
         if not s:
@@ -375,6 +397,7 @@ class ScreenLinkServer:
             "monitor": monitor.to_dict(),
             "monitors": [m.to_dict() for m in await asyncio.to_thread(self.source.monitors)],
             "input": input_ok,
+            "paused": self.paused,
             "clipboard": self.clipboard is not None,
             "settings": session.settings_dict(),
             **self._codec_info(session),
@@ -383,6 +406,7 @@ class ScreenLinkServer:
                  peer, session.device, monitor.index, monitor.width, monitor.height)
 
         self.sessions[session.id] = session
+        self._emit("connected", session)
         tasks = [asyncio.create_task(self._send_loop(session))]
         if self.controller:
             tasks.append(asyncio.create_task(self._cursor_loop(session)))
@@ -402,6 +426,7 @@ class ScreenLinkServer:
             if session.video is not None:
                 session.video.close()
             log.info("Receiver #%d %s disconnected", session.id, peer)
+            self._emit("disconnected", session)
         return ws
 
     async def _handle(self, s: Session, ev: dict, input_ok: bool) -> None:
@@ -489,6 +514,9 @@ class ScreenLinkServer:
     async def _send_loop(self, s: Session) -> None:
         try:
             while not s.ws.closed:
+                if self.paused:
+                    await asyncio.sleep(0.1)
+                    continue
                 started = time.monotonic()
                 interval = 1.0 / s.fps
 
