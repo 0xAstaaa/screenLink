@@ -13,6 +13,11 @@ H.264 video uses a different first byte (kind 2):
 
     header  <BBBBHH    kind, flags, reserved, reserved, width, height
     data               one encoded frame, H.264 Annex B
+
+Audio (kind 3), one 20 ms packet:
+
+    header  <BBBBHI    kind, codec (1 = Opus, 2 = PCM s16le), channels, reserved, samples, sequence
+    data               the Opus packet, or interleaved 16-bit samples
 """
 
 from __future__ import annotations
@@ -24,9 +29,13 @@ HEADER = struct.Struct("<BBBBHHH")
 RECT = struct.Struct("<HHHHI")
 
 VIDEO_HEADER = struct.Struct("<BBBBHH")
+AUDIO_HEADER = struct.Struct("<BBBBHI")
 
 KIND_UPDATE = 1
 KIND_H264 = 2
+KIND_AUDIO = 3
+AUDIO_OPUS = 1
+AUDIO_PCM = 2
 FLAG_KEY = 1      # full frame: receiver may resize its canvas
 FLAG_REFINE = 2   # high-quality resend of a still screen
 
@@ -101,3 +110,23 @@ def unpack_video(data: bytes) -> VideoFrame:
     if kind != KIND_H264:
         raise ValueError(f"not a video frame (kind {kind})")
     return VideoFrame(width, height, bool(flags & FLAG_KEY), data[VIDEO_HEADER.size:])
+
+
+@dataclass
+class AudioPacket:
+    codec: int        # AUDIO_OPUS or AUDIO_PCM
+    channels: int
+    samples: int      # per channel
+    seq: int
+    data: bytes
+
+
+def pack_audio(p: AudioPacket) -> bytes:
+    return AUDIO_HEADER.pack(KIND_AUDIO, p.codec, p.channels, 0, p.samples, p.seq & 0xFFFFFFFF) + p.data
+
+
+def unpack_audio(data: bytes) -> AudioPacket:
+    kind, codec, channels, _, samples, seq = AUDIO_HEADER.unpack_from(data)
+    if kind != KIND_AUDIO:
+        raise ValueError(f"not an audio packet (kind {kind})")
+    return AudioPacket(codec, channels, samples, seq, bytes(data[AUDIO_HEADER.size:]))
