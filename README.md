@@ -50,6 +50,7 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--tray` | Run with an icon in the system tray instead of a terminal: PIN, dashboard, copy link, new PIN, pause, quit |
 | `--source test` | Stream an animated test pattern, so you can try it without any setup |
 
 To use **several** laptops, open the link on each one and pick a different monitor.
@@ -70,6 +71,10 @@ To use **several** laptops, open the link on each one and pick a different monit
 - **Live stats:** frame rate, bandwidth, round-trip time and current quality in the toolbar.
 - **Instant monitor switching** without reconnecting. If the connection drops, the last picture stays
   on screen (dimmed) and the receiver reconnects by itself.
+- **Tray app** (`--tray`): ScreenLink lives in the system tray (Windows, macOS, Linux) with the PIN, *Open dashboard*,
+  *Copy connection link*, *New PIN*, *Pause sharing* and *Quit*, and pops up a notification when a device connects.
+- **Pause sharing** from the tray or the dashboard: receivers keep the last picture with a "paused" badge
+  until you resume, without disconnecting.
 - **Host dashboard:** QR code, PIN, a **New PIN** button, and every connected device with its
   frame rate and bandwidth, plus a **Disconnect** button.
 - **Clipboard sync** (`--clipboard`): text you copy on the main laptop lands on the receiver's clipboard,
@@ -169,4 +174,4 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [ ] Wayland capture via PipeWire, macOS virtual display
 - [x] Clipboard sync between the laptops (text)
 - [ ] Audio streaming
-- [ ] Tray app
+- [x] Tray app
