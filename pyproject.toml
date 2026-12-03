@@ -21,6 +21,7 @@ dependencies = [
     # aiortc 1.15 (the newest for Python 3.10) fails the DTLS handshake with cryptography 51+
     "cryptography<51; python_version < '3.11'",
     "av>=12",
+    "jeepney>=0.8; sys_platform == 'linux'",
     "aiortc>=1.9",
     "soundcard>=0.4",
     "pystray>=0.19",

@@ -50,6 +50,7 @@ when asked (for private networks).
 | `--name desk` | Network name, so receivers open `http://desk.local:8765` (default: `screenlink`) |
 | `--no-mdns` | Don't announce the `.local` name on the network |
 | `--pin 123456` | Use a fixed PIN instead of a random one |
+| `--capture auto` | Screen capture: `portal` (Wayland, through PipeWire) or `x11` (mss: Windows, macOS, X11). `auto` picks `portal` on Wayland |
 | `--webrtc` | Offer WebRTC (UDP) video, smoother on busy Wi-Fi. Receivers fall back to the WebSocket by themselves |
 | `--audio` | Stream this laptop's sound. Receivers switch it on with the 🔇 button |
 | `--audio-device NAME` | Record a specific device instead of the speakers (needed on macOS, e.g. `"BlackHole 2ch"`) |
@@ -129,13 +130,18 @@ monitor where your second laptop sits. Run `python -m screenlink --list-monitors
 
 **Linux (Wayland):** use your desktop's own virtual-monitor feature
 (KDE: `krfb-virtualmonitor`; GNOME 46+: a headless virtual monitor through the remote-desktop portal).
-Note that `mss` capture is X11-only today, so Wayland hosts need XWayland or a PipeWire capture backend, which is on the roadmap.
+ScreenLink captures Wayland screens through the desktop's screen-sharing portal and PipeWire, automatically when it
+runs in a Wayland session. The first time, your desktop asks which screens to share (pick all of them). The choice
+is remembered on desktops that support it. You need GStreamer's PipeWire plugin:
+`sudo apt install gstreamer1.0-pipewire` (Debian/Ubuntu) or `sudo dnf install pipewire-gstreamer` (Fedora).
 
 **No driver?** An HDMI "dummy plug" (a few dollars) makes any OS think a real monitor is connected.
 
 ## How it works
 
-- `screenlink/capture.py` grabs the chosen monitor with `mss`.
+- `screenlink/capture.py` grabs the chosen monitor with `mss`. On Wayland, `screenlink/wayland.py` asks the
+  xdg-desktop-portal ScreenCast API (over D-Bus, with jeepney) for a PipeWire stream per monitor and reads raw frames
+  from GStreamer's `pipewiresrc`. The portal draws the pointer into the stream, so the cursor overlay is turned off.
 - `screenlink/video.py` encodes H.264 with PyAV (FFmpeg): constrained baseline, no B-frames, zero-latency
   settings, keyframes on demand. It probes hardware encoders and falls back to x264. The receiver decodes
   with WebCodecs. Browsers only offer WebCodecs on secure pages, which is why H.264 needs `--https`.
@@ -203,7 +209,8 @@ See [CONTRIBUTING.md](.github/CONTRIBUTING.md).
 - [x] Auto-discovery (mDNS): open `screenlink.local` instead of an IP address
 - [x] Touch gestures, zoom/pan, identify monitors, live monitor map, connection bars
 - [x] Single-file executables (PyInstaller, built on release)
-- [ ] Wayland capture via PipeWire, macOS virtual display
+- [x] Wayland capture via PipeWire
+- [ ] macOS virtual display
 - [x] Clipboard sync between the laptops (text)
 - [x] Audio streaming
 - [x] Tray app

@@ -61,6 +61,9 @@ def parse_args(argv=None) -> argparse.Namespace:
     p.add_argument("--allow-input", action="store_true",
                    help="give every new receiver mouse/keyboard control "
                         "(otherwise allow devices one by one on the dashboard)")
+    p.add_argument("--capture", choices=["auto", "x11", "portal"], default="auto",
+                   help="screen capture: 'portal' = Wayland (PipeWire), 'x11' = mss (Windows, macOS, X11); "
+                        "auto picks portal on Wayland")
     p.add_argument("--source", choices=["screen", "test"], default="screen",
                    help="'test' streams an animated pattern instead of the real screen")
     p.add_argument("--https", action="store_true",
@@ -76,12 +79,36 @@ def parse_args(argv=None) -> argparse.Namespace:
     return p.parse_args(argv)
 
 
+def _screen_source(capture: str):
+    """mss everywhere except Wayland, where only the desktop portal can see the whole screen."""
+    from . import wayland
+    use_portal = capture == "portal" or (capture == "auto" and wayland.is_wayland_session())
+    if not use_portal:
+        return MssSource()
+    missing = wayland.missing_requirements()
+    if missing:
+        msg = "Wayland screen capture needs " + ", ".join(missing) + "."
+        if capture == "portal":
+            print(f"  {msg}", file=sys.stderr)
+            return None
+        print(f"  {msg}\n  Falling back to X11 capture, which only shows X11 apps on Wayland.",
+              file=sys.stderr)
+        return MssSource()
+    try:
+        return wayland.PortalSource()
+    except Exception as e:
+        print(f"  Wayland screen capture failed: {e}", file=sys.stderr)
+        return None
+
+
 def main(argv=None) -> int:
     args = parse_args(argv)
     logging.basicConfig(level=logging.DEBUG if args.verbose else logging.INFO,
                         format="%(asctime)s %(levelname)s %(message)s", datefmt="%H:%M:%S")
 
-    source = TestPatternSource() if args.source == "test" else MssSource()
+    source = TestPatternSource() if args.source == "test" else _screen_source(args.capture)
+    if source is None:
+        return 1
     monitors = source.monitors()
 
     if args.list_monitors:

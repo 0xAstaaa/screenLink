@@ -584,7 +584,7 @@ class ScreenLinkServer:
         self.sessions[session.id] = session
         self._emit("connected", session)
         tasks = [asyncio.create_task(self._send_loop(session))]
-        if self.controller:
+        if self.controller and not self.source.cursor_in_picture:
             tasks.append(asyncio.create_task(self._cursor_loop(session)))
         try:
             async for msg in ws:
