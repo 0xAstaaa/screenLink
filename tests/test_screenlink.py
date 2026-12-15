@@ -1,5 +1,6 @@
 import asyncio
 import io
+import json
 from contextlib import asynccontextmanager
 
 import numpy as np
@@ -440,6 +441,32 @@ def test_audio_streams_opus_and_pcm_to_listeners():
                     break
                 await asyncio.sleep(0.02)
             assert hub._stop.is_set()                     # nobody listening: capture stops
+    asyncio.run(go())
+
+
+def test_audio_capture_error_reaches_receiver():
+    from screenlink.audio import AudioHub, AudioSource
+
+    class BrokenSource(AudioSource):
+        def open(self):
+            raise RuntimeError("no loopback device")
+
+    async def go():
+        hub = AudioHub(BrokenSource)
+        async with running(StaticSource(), audio=hub) as (srv, ts, cs):
+            ws, _ = await _connect(ts, cs)
+            await ws.send_json({"type": "audio", "on": True, "codec": "pcm"})
+            while True:
+                msg = await ws.receive(timeout=5)
+                if msg.type == WSMsgType.BINARY:
+                    await ws.send_json({"type": "ack"})
+                    continue
+                ev = json.loads(msg.data)
+                if ev.get("type") == "audio-error":
+                    break
+            assert ev["message"] == "no loopback device"
+            session = next(iter(srv.sessions.values()))
+            assert session.audio_task is None and not hub._subs   # stopped listening
     asyncio.run(go())
 
 

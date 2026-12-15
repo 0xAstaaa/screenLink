@@ -18,6 +18,7 @@ Protocol (one WebSocket per receiver, at /ws). Text messages are JSON:
   WebRTC (optional, see webrtc.py): rtc-offer / rtc-answer / transport messages
   receiver -> {"type": "audio", "on": bool, "codec": "opus"|"pcm"}   start/stop sound (see audio.py)
   host     -> binary audio packets (kind 3, see protocol.py) while sound is on
+  host     -> {"type": "audio-error", "message": str}   the host couldn't capture sound
   host     -> {"type": "paused", "paused": bool}     sharing paused/resumed on the host (also in hello)
   host     -> {"type": "control", "allowed": bool}   the host granted or took back control
   receiver -> {"type": "request-control"}            ask the host for control
@@ -376,6 +377,11 @@ class ScreenLinkServer:
         try:
             while not s.ws.closed:
                 data = await queue.get()
+                if isinstance(data, str):  # capture failed: tell the receiver and stop listening
+                    self.audio.unsubscribe(s.id)
+                    s.audio_task = None
+                    await s.ws.send_json({"type": "audio-error", "message": data})
+                    return
                 await s.ws.send_bytes(data)
                 s._count_bytes += len(data)  # bandwidth only; not a picture update
         except (ConnectionError, RuntimeError):

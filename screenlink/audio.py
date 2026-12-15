@@ -10,6 +10,8 @@ Encoding: Opus (20 ms packets, ~128 kb/s) for receivers that can decode it
 
 One capture thread feeds every listening receiver; each receiver has a small
 queue, and old packets are dropped rather than letting latency build up.
+If capture fails, each queue gets the error message (a str instead of bytes),
+so receivers can say why there is no sound.
 """
 
 from __future__ import annotations
@@ -81,6 +83,17 @@ class LoopbackSource(AudioSource):
         self._rec = None
 
     def open(self) -> None:
+        if sys.platform == "darwin" and not self.device:
+            raise RuntimeError("macOS can't record what it plays. Install a loopback device such as "
+                               "BlackHole and pass --audio-device \"BlackHole 2ch\".")
+        what = f'the sound device "{self.device}"' if self.device else "this laptop's speakers"
+        try:
+            self._open()
+        except Exception as e:
+            detail = str(e) or type(e).__name__  # soundcard raises bare AssertionErrors
+            raise RuntimeError(f"couldn't record {what} ({detail})") from e
+
+    def _open(self) -> None:
         if sys.platform == "win32":  # soundcard needs COM on the thread that records
             import ctypes
             ctypes.windll.ole32.CoInitializeEx(None, 0)
@@ -88,9 +101,6 @@ class LoopbackSource(AudioSource):
         if self.device:
             mic = sc.get_microphone(self.device, include_loopback=True)
         else:
-            if sys.platform == "darwin":
-                raise RuntimeError("macOS can't record what it plays. Install a loopback device such as "
-                                   "BlackHole and pass --audio-device \"BlackHole 2ch\".")
             mic = sc.get_microphone(str(sc.default_speaker().name), include_loopback=True)
         self.name = mic.name
         self._rec = mic.recorder(samplerate=RATE, channels=CHANNELS, blocksize=FRAME)
@@ -191,6 +201,12 @@ class AudioHub:
                 q.get_nowait()
             q.put_nowait(data)
 
+    def _fail(self, message: str) -> None:
+        for _, q in list(self._subs.values()):
+            while not q.empty():
+                q.get_nowait()
+            q.put_nowait(message)
+
     def _run(self) -> None:
         source = self._factory()
         opus = None
@@ -215,8 +231,12 @@ class AudioHub:
                 if packets and loop is not None and not loop.is_closed():
                     loop.call_soon_threadsafe(self._deliver, packets)
         except Exception as e:
-            self.error = str(e)
-            log.warning("Audio capture stopped: %s", e)
+            self.error = str(e) or type(e).__name__
+            log.warning("Audio capture stopped: %s", self.error)
+            with self._lock:
+                loop = self._loop
+            if loop is not None and not loop.is_closed():
+                loop.call_soon_threadsafe(self._fail, self.error)
         finally:
             source.close()
             with self._lock:  # someone subscribed while we were stopping: keep going

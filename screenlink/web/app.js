@@ -123,6 +123,7 @@ function connect() {
     else if (msg.type === "control") onControl(msg.allowed);
     else if (msg.type === "clipboard") onHostClipboard(msg.text);
     else if (msg.type === "file") onFileOffer(msg);
+    else if (msg.type === "audio-error") onAudioError(msg.message);
     else if (msg.type === "error") onAuthError(msg.message, msg.code);
   };
 
@@ -690,14 +691,14 @@ async function onHostClipboard(text) {
 }
 
 let toastTimer;
-function showToast(text, offerCopy = false) {
+function showToast(text, offerCopy = false, ms = offerCopy ? 8000 : 2500) {
   els.toastText.textContent = text;
   els.toastCopy.hidden = !offerCopy;
   els.toastDownload.hidden = true;
   els.toastCopy.textContent = "Copy";
   els.toast.hidden = false;
   clearTimeout(toastTimer);
-  toastTimer = setTimeout(() => { els.toast.hidden = true; }, offerCopy ? 8000 : 2500);
+  toastTimer = setTimeout(() => { els.toast.hidden = true; }, ms);
 }
 
 // ------------------------------------------------------------------ files
@@ -1047,6 +1048,12 @@ function playChunk(chans, frames) {
   src.start(audio.next);
   audio.next += frames / 48000;
   audio.played++;
+}
+
+// The host couldn't record its sound: say why instead of staying silent.
+function onAudioError(message) {
+  if (audio.on) setSound(false);
+  showToast(`No sound from the main laptop: ${message}`, false, 10000);
 }
 
 els.soundBtn.addEventListener("click", () => setSound(!audio.on));
