@@ -86,6 +86,7 @@ To use **several** laptops, open the link on each one and pick a different monit
   pages, uncompressed PCM otherwise. It's kept about 60 ms behind real time and catches up after hiccups.
   Windows and Linux record the speakers directly. macOS can't, so install the free
   [BlackHole](https://github.com/ExistentialAudio/BlackHole) driver and pass `--audio-device "BlackHole 2ch"`.
+  If the main laptop can't record its sound, the receiver shows why in a message instead of staying silent.
 - **Tray app** (`--tray`): ScreenLink lives in the system tray (Windows, macOS, Linux) with the PIN, *Open dashboard*,
   *Copy connection link*, *New PIN*, *Pause sharing* and *Quit*, and pops up a notification when a device connects.
 - **Pause sharing** from the tray or the dashboard: receivers keep the last picture with a "paused" badge
